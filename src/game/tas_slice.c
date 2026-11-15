@@ -773,6 +773,7 @@ void tas_menu_start(s32 entry) {
     menu_play(1, sMenuLabels[entry]);
 }
 
+#ifdef WEB_TAS_ONLY
 // The sections as a player's chapters (web_endjinn.mk WEB_TAS_ONLY: Previous and Next). The movie
 // is in the last section whose slice it has reached, in a replay or played from power-on alike.
 s32 tas_section_count(void) {
@@ -830,6 +831,7 @@ void tas_section_play(s32 k) {
     sWholeRun = 1;
     menu_play(1, sSections[k].label);
 }
+#endif
 
 // "The End" (levels/ending/script.c), once a frame; nonzero leaves it for the splash screen, as
 // at power-on. The menu's whole run ends there: ten seconds later the pad plays again, from the

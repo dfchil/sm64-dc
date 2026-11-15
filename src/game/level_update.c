@@ -1167,10 +1167,12 @@ static s32 tas_menu_leave_level(void) {
     return 1;
 }
 
+#ifdef WEB_TAS_ONLY
 // A level is running (update_level ran last frame): a replay can start from it at once.
 s32 tas_menu_in_level(void) {
     return gCurrentArea != NULL && gGlobalTimer - sTasLevelTimer <= 1;
 }
+#endif
 
 s32 tas_menu_level_change(const struct WarpDest *dest) {
     if (!tas_menu_leave_level()) {
