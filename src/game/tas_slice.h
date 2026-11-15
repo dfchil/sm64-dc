@@ -1,7 +1,6 @@
 #ifndef TAS_SLICE_H
 #define TAS_SLICE_H
 
-#include <stddef.h>
 #include <PR/ultratypes.h>
 
 void tas_slice_setup(const char *captureFile, const char *sliceFile, const char *playlist);
@@ -32,6 +31,8 @@ s32 tas_show_fast(void);      /* the way back plays: the frames are not drawn */
 s32 tas_show_percent(void);
 void tas_show_update(void);   /* update_level, once a frame */
 #ifdef WEB_TAS_ONLY
+#include <stddef.h>
+
 /* The sections as chapters (web_endjinn.mk WEB_TAS_ONLY): which one the movie is in (-1 before
  * the first), where each starts (a movie sample), and the whole run from one on. */
 s32 tas_section_count(void);

@@ -134,10 +134,10 @@ static u32 sMissingSfx[256];
 static u32 sMissingSfxCount;
 static int sReady;
 
+#if defined(TARGET_PC_ENDJINN) && !defined(__EMSCRIPTEN__)
 /* SM64_SFX_LOG=<file> (native host builds): every call the game makes in here, one line each, led by
  * the game frame (sm64_afx_tick count); floats as %a, exact. tools/aica/sfx_test.py turns a log into
  * the test script build/sfx_test plays on the console and here (tools/aica/sfx_test/). */
-#if defined(TARGET_PC_ENDJINN) && !defined(__EMSCRIPTEN__)
 static FILE *sLog;
 static u32 sLogTick;
 static int sLogOpened;
