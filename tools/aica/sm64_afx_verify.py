@@ -3,8 +3,10 @@
 
     tools/aica/sm64_afx_verify.py build/afx/bob.afx [--tolerance 3]
 
-Replays the AFX stream (following its LOOP) into the sounding state of every
-channel: sample, pitch, pan and level words. Rebuilds the same state from the
+Replays the AFX stream (following its LOOP), or an AFM song's sections in their
+order (each NEXT a continue join, the order wrapping to its loop index, as a
+looping job becomes in AICAflow's firmware ABI 14), into the sounding state of
+every channel: sample, pitch, pan and level words. Rebuilds the same state from the
 recording (<afx>.json names the log and the time mapping), on the same clock,
 for the whole log: a looping song's second pass is compared with the game's
 own second pass. Channel numbers are ignored (the game's allocator may pick
@@ -42,7 +44,26 @@ def job_samples(path):
     return samples
 
 
-def setup_zones(path, data, h, zones):
+AFM_MAGIC = 0x314D4641   # "AFM1", AICAflow format.h AFX_SONG_MAGIC
+
+
+def asset_layout(path):
+    """(data, image, setups' image offset, setup count, relocations offset, sections, order, loop
+    index) of an AFX or AFM: a flow is one section, its order that section, looping only by LOOP."""
+    data = Path(path).read_bytes()
+    if struct.unpack_from("<I", data)[0] == AFM_MAGIC:
+        image_off, image_size, setup_count, reloc_off = struct.unpack_from("<4I", data, 16)
+        image = data[image_off:image_off + image_size]
+        n_sections, n_order, loop_index, sections_off, order_off = struct.unpack_from("<5I", image, 0)
+        sections = [struct.unpack_from("<3I", image, sections_off + 12 * i) for i in range(n_sections)]
+        order = list(struct.unpack_from(f"<{n_order}H", image, order_off))
+        return data, image, 32, setup_count, reloc_off, [(o, n) for o, n, _ in sections], order, loop_index
+    h = struct.unpack_from("<20I", data)
+    image = data[h[4]:h[4] + h[5]]
+    return data, image, 0, h[9], h[12], [(h[6], h[7])], [0], None
+
+
+def setup_zones(path, data, setups_at, setup_count, reloc_off, zones):
     """The zone key of each AFX setup. AICAforge builds its own setup templates (several can share a
     zone, in its own order), so a setup is matched to its zone by sample: the setup's binding record
     gives its sample's place in the AFB, whose bytes are the zone's in the .job file."""
@@ -51,30 +72,33 @@ def setup_zones(path, data, h, zones):
     by_bytes = {}
     for i, sample in enumerate(job_samples(Path(path).with_suffix(".job"))):
         by_bytes.setdefault(sample, []).append(zones[i])
-    keys = [None] * h[9]
-    for r in range(h[13]):
-        pair, offset, size = struct.unpack_from("<3I", data, h[12] + 12 * r)
+    keys = [None] * setup_count
+    for r in range(setup_count):
+        pair, offset, size = struct.unpack_from("<3I", data, reloc_off + 12 * r)
+        index = (pair - setups_at) // (FIELDS * 2)
         owners = by_bytes.get(afb[payload + offset:payload + offset + size], [])
         if len(set(owners)) != 1:
-            sys.exit(f"setup {pair // (FIELDS * 2)}: its sample matches {len(set(owners))} zones of the .job")
-        keys[pair // (FIELDS * 2)] = owners[0]
+            sys.exit(f"setup {index}: its sample matches {len(set(owners))} zones of the .job")
+        keys[index] = owners[0]
     return keys
 
 
 def afx_timeline(path, zones, total):
     """[(tick, frozenset state)] change points of the AFX stream, played for `total` ticks."""
-    data = Path(path).read_bytes()
-    h = struct.unpack_from("<20I", data)
-    image = data[h[4]:h[4] + h[5]]
-    s0, size, setup_count = h[6], h[7], h[9]   # a lane map (AFX_FLAG_LANES) sits between setups and stream
-    setups = [list(struct.unpack_from(f"<{FIELDS}H", image, i * FIELDS * 2)) for i in range(setup_count)]
-    zones = setup_zones(path, data, h, zones)
+    data, image, setups_at, setup_count, reloc_off, sections, order, loop_index = asset_layout(path)
+    # a lane map (AFX_FLAG_LANES) sits between the setups and the stream(s)
+    setups = [list(struct.unpack_from(f"<{FIELDS}H", image, setups_at + i * FIELDS * 2)) for i in range(setup_count)]
+    zones = setup_zones(path, data, setups_at, setup_count, reloc_off, zones)
+    position = 0
+    s0, size = sections[order[0]]
     stream = image[s0:s0 + size]
     state = {}            # channel -> [setup, fields]
     changes, tick, at, loops = [], 0, 0, 0
 
     def snap():
-        return frozenset_multiset((zones[st], f[F_PITCH], f[F_DIRECT], f[F_MIX]) for st, f in state.values())
+        # A long sample's pieces (sm64_afx.split_long, "<zone>@a-b") are the sample.
+        return frozenset_multiset((zones[st].split("@")[0], f[F_PITCH], f[F_DIRECT], f[F_MIX])
+                                  for st, f in state.values())
 
     last = None
     while tick <= total:
@@ -125,6 +149,17 @@ def afx_timeline(path, zones, total):
         elif op == 0x16:
             at = struct.unpack_from("<I", stream, at + 1)[0]
             loops += 1
+        elif op == 0x19:   # NEXT: a song's next order position (SM64's are continue joins)
+            if stream[at + 1] != 1:
+                sys.exit(f"NEXT at {at}: a new-play join, which this check does not model")
+            position += 1
+            if position >= len(order):
+                if loop_index == 0xFFFFFFFF:
+                    break
+                position = loop_index
+                loops += 1
+            s0, size = sections[order[position]]
+            stream, at = image[s0:s0 + size], 0
         elif op in (0, 0x13):
             break
         else:
@@ -154,17 +189,48 @@ def log_timeline(meta):
     scale = (meta["afx_rate"][0] / meta["afx_rate"][1]) / meta["sub_rate"]
     state, changes, last, tick = {}, [], None, 0
     records = [(round((r[0] - meta["first_sub"]) * scale),) + r[1:] for r in raw]
+    # Samples the converter resampled to fit (sm64_afx.LongSamples.fitted) play faster.
+    freq_scale = {int(k, 16): f for k, f in meta.get("freq_scale", {}).items()}
+
+    def scaled(freq, key):
+        if not key & conv.KEY_SYNTH and (key & 0x3FFFFFFF) in freq_scale:
+            return round(freq * freq_scale[key & 0x3FFFFFFF])
+        return freq
+    keys = {}
+    # The converter plays twins (conv.merge_twins) as one voice 6 dB up: the recording's second of
+    # each pair is left out here and its first heard at that level.
+    groups = {}
+    for v in conv.build_voices(records, freq_scale=freq_scale):
+        groups.setdefault(conv.twin_signature(v), []).append(v)
+    dropped, boosted = set(), {}
+    for group in groups.values():
+        if len(group) > 1:
+            boosted[(group[0]["ch"], group[0]["start"])] = conv.twin_boost(group[0], len(group) - 1)[0]
+            dropped.update((v["ch"], v["start"]) for v in group[1:])
+    louder = {}
+
+    def level(ch, mix):
+        n = louder.get(ch, 0)
+        if not n or mix >> 8 == conv.MUTE_TL:
+            return mix
+        return mix - (n << 8)
     i = 0
     while i < len(records):
         tick = records[i][0]
         while i < len(records) and records[i][0] == tick:
             t, cmd, ch, vol, pan, freq, key = records[i][:7]
             if cmd == conv.START:
-                w = conv.words(freq, vol, pan)
-                state[ch] = (conv.zone_key(key), w[F_PITCH], w[F_DIRECT], w[F_MIX])
-            elif cmd == conv.UPDATE and ch in state:
-                w = conv.words(freq, vol, pan)
-                state[ch] = (state[ch][0], w[F_PITCH], w[F_DIRECT], w[F_MIX])
+                keys[ch] = key
+                louder[ch] = boosted.get((ch, t), 0)
+                if (ch, t) in dropped:
+                    state.pop(ch, None)
+                    louder[ch] = -1   # its updates are the kept twin's
+                else:
+                    w = conv.words(scaled(freq, key), vol, pan)
+                    state[ch] = (conv.zone_key(key), w[F_PITCH], w[F_DIRECT], level(ch, w[F_MIX]))
+            elif cmd == conv.UPDATE and ch in state and louder.get(ch, 0) >= 0:
+                w = conv.words(scaled(freq, keys.get(ch, 0)), vol, pan)
+                state[ch] = (state[ch][0], w[F_PITCH], w[F_DIRECT], level(ch, w[F_MIX]))
             elif cmd == conv.STOP:
                 state.pop(ch, None)
             i += 1

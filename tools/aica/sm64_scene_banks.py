@@ -45,6 +45,28 @@ HEADER_BYTES = 80
 FLAG_BANKS = 64          # AICAflow format.h AFX_FLAG_BANKS
 SLOT_SHIFT = 21          # AFX_BANK_SLOT_SHIFT: bits 21-22 of a sample address are its bank slot
 BANK_TABLE_BYTES = 16    # AFX_BANK_TABLE_BYTES
+AFM_MAGIC = 0x314D4641   # "AFM1": a song (AICAflow firmware ABI 14), a looping asset's control file
+AFM_HEADER_BYTES = 96    # AFX_SONG_HEADER_BYTES
+
+
+def layout(x):
+    """Where an AFX's or AFM's pieces are: header size, image offset and size, relocations offset
+    and count, the header words of the bank list offset, bank identity and control id, the
+    streams (file offset, size) and the end of the last one in the image (the bank table follows).
+    A song has one setup table, relocations and bank slots for all its sections, as a flow has."""
+    image_off, image_size = struct.unpack_from("<II", x, 16)
+    if struct.unpack_from("<I", x, 0)[0] == AFM_MAGIC:
+        rc, ro = struct.unpack_from("<II", x, 24)
+        n, _, _, sections_off, _, streams_off, streams_size = struct.unpack_from("<7I", x, image_off)
+        streams = [struct.unpack_from("<II", x, image_off + sections_off + 12 * i) for i in range(n)]
+        return dict(header=AFM_HEADER_BYTES, image=image_off, image_size=image_size, ro=ro, rc=rc,
+                    banks_word=32, bank_id_word=36, control_word=64,
+                    streams=[(image_off + o, size) for o, size in streams], streams_end=streams_off + streams_size)
+    stream_off, stream_size = struct.unpack_from("<II", x, 24)
+    ro, rc = struct.unpack_from("<II", x, 48)
+    return dict(header=HEADER_BYTES, image=image_off, image_size=image_size, ro=ro, rc=rc,
+                banks_word=60, bank_id_word=40, control_word=32,
+                streams=[(image_off + stream_off, stream_size)], streams_end=stream_off + stream_size)
 
 
 def control_id(image):
@@ -73,27 +95,34 @@ def level_numbers():
 
 PCMS_SHIFT, PCM8, ADPCM = 7, 1, 2    # CONTROL bits 8:7, the sample format
 # Opcode -> prefix bytes before a NOTE/PATCH's values (AICAflow codec.h afx_decode_event).
-PREFIX = {0x00: 1, 0x13: 1, 0x01: 2, 0x02: 3, 0x03: 5, 0x16: 5, 0x12: 2, 0x10: 8, 0x14: 4, 0x15: 2, 0x17: 2, 0x18: 2, 0x11: 6}
+PREFIX = {0x00: 1, 0x13: 1, 0x01: 2, 0x02: 3, 0x03: 5, 0x16: 5, 0x12: 2, 0x10: 8, 0x14: 4, 0x15: 2, 0x17: 2, 0x18: 2, 0x11: 6,
+          0x19: 2, 0x1A: 2}   # NEXT and FREE: a song's
 FIXED_MASK = {0x14: 1 << 6 | 1 << 10, 0x15: 1 << 10, 0x17: 1 << 4, 0x18: 1 << 4 | 1 << 10}
 
 
 def notes_set_sample(afx):
     """Whether any NOTE in the flow's stream gives its own CONTROL or SAMPLE_LOW (then the
     setup's sample format is not the one that plays, and re-encoding a sample needs more)."""
-    image, _, stream_off, stream_size = struct.unpack_from("<4I", afx, 16)
-    p, end = image + stream_off, image + stream_off + stream_size
-    while p < end:
-        op = afx[p]
-        prefix = PREFIX[op]
-        mask = 0
-        if op in FIXED_MASK:
-            mask = FIXED_MASK[op]
-        elif op in (0x10, 0x11):
-            mask = struct.unpack_from("<I", afx, p + prefix - 4)[0]
-        if op in (0x10, 0x14) and mask & 3:
-            return True
-        p += prefix + 2 * bin(mask).count("1")
+    for p, size in layout(afx)["streams"]:
+        end = p + size
+        while p < end:
+            op = afx[p]
+            prefix = PREFIX[op]
+            mask = 0
+            if op in FIXED_MASK:
+                mask = FIXED_MASK[op]
+            elif op in (0x10, 0x11):
+                mask = struct.unpack_from("<I", afx, p + prefix - 4)[0]
+            if op in (0x10, 0x14) and mask & 3:
+                return True
+            p += prefix + 2 * bin(mask).count("1")
     return False
+
+
+def control_file(stage, stem):
+    """A stage's control file for an asset: a looping one's AFM song, else its AFX."""
+    afm = stage / f"{stem}.afm"
+    return afm if afm.exists() else stage / f"{stem}.afx"
 
 
 def adpcm_encode(data):
@@ -108,12 +137,12 @@ def adpcm_encode(data):
 class Asset:
     def __init__(self, stage, stem, adpcm=()):
         self.stem = stem
-        self.afx = bytearray((stage / f"{stem}.afx").read_bytes())
+        self.afx = bytearray(control_file(stage, stem).read_bytes())   # the AFX, or a song's AFM
         afb = (stage / f"{stem}.afb").read_bytes()
         off, size = struct.unpack_from("<II", afb, 16)
         payload = afb[off:off + size]
-        image = struct.unpack_from("<I", self.afx, 16)[0]
-        ro, rc = struct.unpack_from("<II", self.afx, 48)
+        lay = layout(self.afx)
+        image, ro, rc = lay["image"], lay["ro"], lay["rc"]
         self.relocs = []
         for i in range(rc):
             pair, so, sb = struct.unpack_from("<III", self.afx, ro + 12 * i)
@@ -134,16 +163,16 @@ class Asset:
     def bound(self, offsets, bank_id):
         """The AFX rewritten for a bank: offsets maps sample digest -> offset in it."""
         x = bytearray(self.afx)
-        image_off, image_size = struct.unpack_from("<II", x, 16)
-        ro, _ = struct.unpack_from("<II", x, 48)
+        lay = layout(x)
+        image_off, image_size, ro = lay["image"], lay["image_size"], lay["ro"]
         for i, (pair, data) in enumerate(self.relocs):
             new = offsets[hashlib.sha1(data).digest()]
             struct.pack_into("<I", x, ro + 12 * i + 4, new)
             at = image_off + pair
             control = struct.unpack_from("<H", x, at)[0]
             struct.pack_into("<HH", x, at, (control & ~0x7F) | (new >> 16), new & 0xFFFF)
-        struct.pack_into("<II", x, 40, *bank_id)
-        struct.pack_into("<I", x, 32, control_id(x[image_off:image_off + image_size]))
+        struct.pack_into("<II", x, lay["bank_id_word"], *bank_id)
+        struct.pack_into("<I", x, lay["control_word"], control_id(x[image_off:image_off + image_size]))
         return bytes(x)
 
     def bound_both(self, level, core):
@@ -152,29 +181,32 @@ class Asset:
         sample takes when the core bank holds it. The bank list goes after the relocations, and
         the image ends with the zero bank table the loader fills."""
         x = self.afx
-        image_off, image_size, stream_off, stream_size = struct.unpack_from("<4I", x, 16)
-        ro, rc = struct.unpack_from("<II", x, 48)
-        assert image_size == stream_off + stream_size, self.stem
-        listed = HEADER_BYTES + 12 * rc
+        lay = layout(x)
+        head, image_off, image_size, ro, rc = lay["header"], lay["image"], lay["image_size"], lay["ro"], lay["rc"]
+        assert image_size == lay["streams_end"], self.stem
+        listed = head + 12 * rc
         image = (listed + 12 + 31) & ~31
-        table = (stream_off + stream_size + 3) & ~3
+        table = (lay["streams_end"] + 3) & ~3
         out = bytearray(image + table + BANK_TABLE_BYTES)
-        out[:HEADER_BYTES] = x[:HEADER_BYTES]
-        out[HEADER_BYTES:listed] = x[ro:ro + 12 * rc]
+        out[:head] = x[:head]
+        out[head:listed] = x[ro:ro + 12 * rc]
         struct.pack_into("<III", out, listed, 1, *core[1])
         out[image:image + image_size] = x[image_off:image_off + image_size]
         flags = struct.unpack_from("<I", x, 12)[0] | FLAG_BANKS
         struct.pack_into("<4I", out, 8, len(out), flags, image, table + BANK_TABLE_BYTES)
-        struct.pack_into("<II", out, 40, *level[1])
-        struct.pack_into("<I", out, 48, HEADER_BYTES)
-        struct.pack_into("<I", out, 60, listed)
+        struct.pack_into("<II", out, lay["bank_id_word"], *level[1])
+        if head == AFM_HEADER_BYTES:
+            struct.pack_into("<I", out, 28, head)   # the relocations
+        else:
+            struct.pack_into("<I", out, 48, head)
+        struct.pack_into("<I", out, lay["banks_word"], listed)
         for i, (pair, data) in enumerate(self.relocs):
             digest = hashlib.sha1(data).digest()
             new = core[0][digest] | 1 << SLOT_SHIFT if digest in core[0] else level[0][digest]
-            struct.pack_into("<I", out, HEADER_BYTES + 12 * i + 4, new)
+            struct.pack_into("<I", out, head + 12 * i + 4, new)
             control = struct.unpack_from("<H", out, image + pair)[0]
             struct.pack_into("<HH", out, image + pair, (control & ~0x7F) | (new >> 16), new & 0xFFFF)
-        struct.pack_into("<I", out, 32, control_id(out[image:image + table + BANK_TABLE_BYTES]))
+        struct.pack_into("<I", out, lay["control_word"], control_id(out[image:image + table + BANK_TABLE_BYTES]))
         return bytes(out)
 
 
@@ -299,7 +331,7 @@ def main():
     def load(stems):
         out = []
         for s in stems:
-            if (stage / f"{s}.afx").exists() and (stage / f"{s}.afb").exists():
+            if control_file(stage, s).exists() and (stage / f"{s}.afb").exists():
                 out.append(Asset(stage, s, adpcm))
         return out
 

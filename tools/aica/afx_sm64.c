@@ -3,7 +3,7 @@
  *   clang -std=c11 -O2 -Wall -Wextra -Werror -I$AICAFORGE/dependencies/AICAflow/driver/format/include \
  *       -I$AICAFORGE/src tools/aica/afx_sm64.c $AICAFORGE/src/afx_compile_c.c \
  *       $AICAFORGE/dependencies/AICAflow/driver/format/src/codec.c -lm -o build/afx_sm64
- *   build/afx_sm64 song.job song.afb song.afx     (writes song.afc too)
+ *   build/afx_sm64 song.job song.afb song.afx     (writes song.afc too; a looping job song.afm)
  *   AFX_SIMPLIFY=2,1 build/afx_sm64 ...           (lossy: see afx_c_simplify_events)
  *
  * The job: "SJOB", zone count, event count, duration ticks, loop tick (~0 for
@@ -13,7 +13,12 @@
  * NOTE event selects one by index and carries the words it sets. The flow's
  * setups come from AICAforge's setup dictionary (afx_c_optimize_events): one per
  * envelope, pan and send combination the notes use often enough, so most NOTEs
- * carry only their pitch and level. Every NOTE writes the same words as before. */
+ * carry only their pitch and level. Every NOTE writes the same words as before.
+ *
+ * A looping job (a loop tick) becomes an AICAflow song (AFM, firmware ABI 14) beside the AFB, in
+ * place of the AFX: an intro up to the loop tick and a body from it, the body's NEXT joining back
+ * to itself as a continue join, which goes on with the same channels and voices as LOOP did. With
+ * a loop tick of zero the body is the whole song. */
 #include <aicaflow/codec.h>
 #include "afx_compile_c.h"
 #include <stdio.h>
@@ -77,6 +82,48 @@ static int add_lanes(afx_c_output_t *out, const char *map) {
     return afx_c_set_work_profile(out->afx, out->afx_bytes);
 }
 
+/* The looping job as a song: intro [0, loop_tick) and body [loop_tick, duration], both continue
+ * joins, order {intro, body} looping to the body. lanes: as add_lanes, one per channel. */
+static int compile_song(const afx_c_event_t *notes, uint32_t count, uint32_t duration, uint32_t loop_tick,
+                        uint32_t rate, const afx_c_zone_t *setups, uint32_t setup_count, int lanes,
+                        const char *map, uint32_t channels, afx_c_output_t *out) {
+    afx_c_event_t *intro = calloc(count ? count : 1, sizeof(*intro)), *body = calloc(count ? count : 1, sizeof(*body));
+    uint8_t lane_map[64] = {0};
+    uint32_t n_intro = 0, n_body = 0;
+    int result = -1;
+    if (!intro || !body) goto done;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (notes[i].tick < loop_tick) {
+            intro[n_intro++] = notes[i];
+        } else {
+            body[n_body] = notes[i];
+            body[n_body++].tick -= loop_tick;
+        }
+    }
+    afx_c_section_t sections[2];
+    uint32_t n = 0;
+    if (loop_tick > 0)
+        sections[n++] = (afx_c_section_t){ intro, n_intro, loop_tick, loop_tick, AFX_JOIN_CONTINUE };
+    sections[n++] = (afx_c_section_t){ body, n_body, duration - loop_tick, duration - loop_tick, AFX_JOIN_CONTINUE };
+    const uint16_t order[2] = { 0, 1 };
+    if (lanes) {
+        if (channels > sizeof(lane_map)) goto done;
+        if (map) {
+            FILE *f = fopen(map, "rb");
+            size_t got = f ? fread(lane_map, 1, channels, f) : 0;
+            if (f) fclose(f);
+            if (got != channels) goto done;
+        }
+        result = afx_c_compile_song_lanes(sections, n, order, n, n - 1, lane_map, channels, rate, setups,
+                                          setup_count, out);
+    } else {
+        result = afx_c_compile_song(sections, n, order, n, n - 1, rate, setups, setup_count, out);
+    }
+done:
+    free(intro); free(body);
+    return result;
+}
+
 int main(int argc, char **argv) {
     int lanes = argc >= 5 && !strcmp(argv[4], "--lanes");
     const char *lane_map = lanes && argc == 6 ? argv[5] : NULL;
@@ -115,7 +162,6 @@ int main(int argc, char **argv) {
         for (uint32_t f = 0; f < 18; ++f) e->fields[f] = afx_read16(job + at + 16 + 2 * f);
         at += 52;
     }
-    (void)channels;
     /* AFX_SIMPLIFY="pan,level": AICAforge's lossy trace simplification (afx_c_simplify_events),
      * pan steps and 0.375 dB level steps a dropped change may differ from the last one kept. */
     const char *simplify = getenv("AFX_SIMPLIFY");
@@ -136,9 +182,28 @@ int main(int argc, char **argv) {
     if (afx_c_optimize_events(events, event_count, zones, zone_count, &notes, &setups, &setup_count))
         return fprintf(stderr, "cannot build the setups of %s\n", argv[1]), 1;
     afx_c_output_t out;
-    int result = loop_tick == UINT32_MAX
-        ? afx_c_compile_events(notes, event_count, duration, rate, setups, setup_count, &out)
-        : afx_c_compile_events_loop(notes, event_count, duration, loop_tick, rate, setups, setup_count, &out);
+    if (loop_tick != UINT32_MAX) {
+        if (compile_song(notes, event_count, duration, loop_tick, rate, setups, setup_count, lanes, lane_map, channels, &out))
+            return fprintf(stderr, "cannot compile the song %s (%u setups, %u events, loop at %u of %u ticks)\n",
+                           argv[1], setup_count, event_count, loop_tick, duration), 1;
+        /* Header words 52/56: the authored tick rate, outside the control image as in a flow. */
+        afx_write32(out.afm + 52, rate_num);
+        afx_write32(out.afm + 56, rate_den);
+        if (afx_song_validate(out.afm, out.afm_bytes, NULL)) return fprintf(stderr, "invalid AFM after the rate patch\n"), 1;
+        char afm[4096], afx[4096];
+        if (sibling(argv[3], ".afm", afm, sizeof(afm)) || sibling(argv[3], ".afx", afx, sizeof(afx)) ||
+            write_file(argv[2], out.afb, out.afb_bytes) || write_file(afm, out.afm, out.afm_bytes))
+            return fprintf(stderr, "cannot write outputs\n"), 1;
+        remove(afx);   /* a looping asset is its AFM only: no stale flow beside it */
+        printf("wrote %s (%u bytes) and %s (%u bytes, song looping at tick %u)\n", argv[2], out.afb_bytes, afm,
+               out.afm_bytes, loop_tick);
+        afx_c_output_free(&out);
+        free(setups); free(notes); free(zones); free(events); free(job);
+        return 0;
+    }
+    char stale[4096];
+    if (!sibling(argv[3], ".afm", stale, sizeof(stale))) remove(stale);   /* a one-shot is its AFX only */
+    int result = afx_c_compile_events(notes, event_count, duration, rate, setups, setup_count, &out);
     if (result) return fprintf(stderr, "cannot compile %s (%u setups, %u events, %u ticks)\n", argv[1], setup_count, event_count, duration), 1;
     /* Header words 68/72: the authored tick rate. Not part of the control image, so the
      * control identity (and with it the AFC binding) is unchanged. */

@@ -65,17 +65,20 @@ for elf in "$@"; do
     acap=$!
   fi
   wait $run || true
-  # The capture stops with the program, so it never holds the lock.
+  # The program is done with the console: let the next session have it before the captures stop.
+  # (2026-11-14 the audio recorder hung, ignoring TERM and INT, and held the lock for 9 minutes.)
+  dctool_unlock
   if [[ -n $acap ]]; then
     sleep 2
-    kill -TERM $acap 2>/dev/null
+    kill -TERM $acap 2>/dev/null || true
+    for i in {1..10}; do kill -0 $acap 2>/dev/null || break; sleep 1; done
+    kill -KILL $acap 2>/dev/null || true
     wait $acap 2>/dev/null || true
     unset acap
     ffmpeg -hide_banner -loglevel error -y -i $out/audio4.wav -af "pan=stereo|c0=c0|c1=c1" $out/audio.wav < /dev/null && rm $out/audio4.wav
   fi
   [[ -n $cap ]] && { kill -INT $cap 2>/dev/null; wait $cap 2>/dev/null || true; unset cap; }
   [[ -n $vcap ]] && { kill -INT $vcap 2>/dev/null; wait $vcap 2>/dev/null || true; unset vcap; }
-  dctool_unlock
   echo "== $variant ($out)"
   python3 tools/dc_prof_report.py $out/console.log || echo "no DCPROF report in $out/console.log"
   if (( $# > 1 )); then sleep 20; fi  # Let other sessions have the console.

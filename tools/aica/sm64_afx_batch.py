@@ -70,12 +70,19 @@ def define_job(log, m, args, work, table, pool):
     return name, out, (cmd, verify)
 
 
+def asset(out):
+    """The converted control file: a looping job's AFM song (AICAflow firmware ABI 14), else the AFX."""
+    afm = out.with_suffix(".afm")
+    return afm if afm.exists() else out.with_suffix(".afx")
+
+
 def run_job(commands):
     """Converts, then checks the result: (conversion, check or None if the conversion failed)."""
     cmd, verify = commands
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         return r, None
+    verify = [str(asset(Path(verify[2]))) if i == 2 else v for i, v in enumerate(verify)]
     return r, subprocess.run(verify, capture_output=True, text=True)
 
 
@@ -86,9 +93,12 @@ def stage_job(name, out, r, v, stage):
     first = next((l for l in v.stdout.splitlines() if l.startswith("pass 1:")), "")
     dis = re.search(r"disagreement (\d+) ticks \(([\d.]+)%\)", first)
     meta = json.loads(out.with_suffix(".json").read_text())
-    for ext in (".afb", ".afx"):
-        shutil.copy(out.with_suffix(ext), stage / (name + ext))
-    afb, afx = out.with_suffix(".afb").stat().st_size, out.with_suffix(".afx").stat().st_size
+    control = asset(out)
+    for path in (out.with_suffix(".afb"), control):
+        shutil.copy(path, stage / (name + path.suffix))
+    other = ".afx" if control.suffix == ".afm" else ".afm"
+    (stage / (name + other)).unlink(missing_ok=True)   # a song's former flow, or the other way round
+    afb, afx = out.with_suffix(".afb").stat().st_size, control.stat().st_size
     looped = meta["loop_tick"] is not None
     kind = f"loop at {meta['loop_tick']}, {meta['end']} ticks" if looped else f"one-shot, {meta['end']} ticks"
     return (name, kind, f"{afb + afx:,} B", f"pass 1 off {dis.group(1)} ticks ({dis.group(2)}%)" if dis else first)

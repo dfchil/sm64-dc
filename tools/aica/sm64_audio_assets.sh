@@ -1,8 +1,9 @@
 #!/bin/sh
 # Every song and sound of a DC_AICAFLOW build, from the ROM: records the game's audio driver on this
 # machine (tools/aica/recorder), turns each log into AICAflow assets (sm64_afx_batch.py) and packs
-# them per scene (sm64_scene_assets.py, sm64_scene_banks.py). Assets are not in the repository: like
-# the rest of the game's data they come from your ROM. Takes some minutes.
+# them per scene (sm64_scene_assets.py, sm64_scene_banks.py with tools/aica/sm64_sound_choices.json).
+# Assets are not in the repository: like the rest of the game's data they come from your ROM. Takes
+# some minutes.
 #
 #   gmake TARGET_DC=1 BUILD_DIR_BASE=build/dc -j8     # once, with no DC_AICAFLOW: generated sources
 #   tools/aica/sm64_audio_assets.sh build/afx/stage   # then the build's /pc/afx is build/afx/stage/afx
@@ -27,4 +28,5 @@ done
 # Pan within 2 steps and exact levels: the fades go on to the AICA's envelope (--hw-env).
 AFX_SIMPLIFY=2,0 python3 tools/aica/sm64_afx_batch.py $OUT/logs --build "$DC_GEN" --stage "$STAGE" --work $OUT/work ${AFX_SM64:+--afx-sm64 "$AFX_SM64"}
 python3 tools/aica/sm64_scene_assets.py --stage "$STAGE" --json $OUT/scene_assets.json
-python3 tools/aica/sm64_scene_banks.py $OUT/scene_assets.json --stage "$STAGE"
+python3 tools/aica/sm64_scene_banks.py $OUT/scene_assets.json --stage "$STAGE" \
+    --choices tools/aica/sm64_sound_choices.json

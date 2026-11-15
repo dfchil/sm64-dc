@@ -112,6 +112,170 @@ def zone_key(key):
     return f"sample:{key & 0x3FFFFFFF:#x}"
 
 
+# Long samples. The AICA addresses a voice's sample with 16-bit loop points, so a sample plays at
+# most SAMPLE_MAX frames; SM64 has three longer ones, which the KOS-era port streamed. A one-shot
+# is cut into pieces, each its own setup, and the flow keys each piece on the tick the one before
+# runs out (split_long). A looping one is resampled to fit and played at a lower step to match
+# (LongSamples.fitted, freq_scale in the .json): its notes run at many pitches, and a piece handed
+# over at each would need its own copy per pitch.
+SAMPLE_MAX = 65533           # frames a piece plays: its LEA (the 16-bit loop end word)
+SAMPLE_FRAMES_MAX = 65534    # frames a setup holds (a one-shot's LEA is its frames - 1)
+SPLIT_SEARCH = 6000          # frames before a piece's limit searched for a quiet place to cut
+TICK_SAMPLES = 44            # AICA output samples per AICAflow tick (Timer A)
+
+
+def pitch_step(word):
+    """A voice's position step per output sample, in 1/4096 frames (the AICA's phase register)."""
+    octave = (word >> 11) & 15
+    octave = octave - 16 if octave > 7 else octave
+    step = 1024 + (word & 1023)
+    return step << (octave + 2) if octave + 2 >= 0 else step >> -(octave + 2)
+
+
+class LongSamples:
+    """The source PCM of samples longer than SAMPLE_MAX, and their re-encoded pieces."""
+
+    def __init__(self, table, pool, table_path):
+        self.table, self.pool = table, pool
+        here = Path(table_path).parent
+        self.ctl, self.tbl = here / "sound_data.ctl", here / "sound_data.tbl"
+        self.parsed = None
+        self.cache = {}
+
+    def frames(self, key):
+        if key & KEY_SYNTH:
+            return None
+        row = self.table.get(key & 0x3FFFFFFF)
+        return row["frames"] if row and row["frames"] > SAMPLE_FRAMES_MAX else None
+
+    def looped(self, key):
+        return bool(self.table[key & 0x3FFFFFFF]["loop"])
+
+    def pcm(self, key):
+        """The sample as the N64 has it (VADPCM decoded), else the pool's ADPCM decoded."""
+        addr = key & 0x3FFFFFFF
+        if addr in self.cache:
+            return self.cache[addr]
+        pcm = None
+        if self.ctl.exists() and self.tbl.exists():
+            import vadpcm
+            from sm64_albank_parse import parse_all
+            if self.parsed is None:
+                self.parsed = parse_all(str(self.ctl), str(self.tbl), with_data=True)[1]
+            s = self.parsed.get(addr)
+            if s is not None:
+                pcm = vadpcm.decode(s.data, s.codec, s.order, s.npredictors, s.book)
+        if pcm is None:
+            import yamaha_adpcm
+            row = self.table[addr]
+            pcm = yamaha_adpcm.decode(self.pool[row["pool"]:row["pool"] + row["bytes"]], row["frames"])
+        self.cache[addr] = list(pcm)
+        return self.cache[addr]
+
+    def piece(self, key, f0, f1, last):
+        """Frames f0..f1 of a one-shot as a zone that stops at f1 (LEA = f1 - f0), or plays out. PCM
+        and the first ADPCM piece are the pool's bytes; a later ADPCM piece is encoded again, as
+        the AICA starts its decoder from silence at a key-on."""
+        row = self.table[key & 0x3FFFFFFF]
+        n = f1 - f0
+        frames = min(n + 1, row["frames"] - f0)          # the frame at LEA, for the interpolation
+        fmt, at = row["fmt"], row["pool"]
+        if fmt in (0, 1):
+            size = 2 if fmt == 0 else 1
+            data = self.pool[at + f0 * size:at + (f0 + frames) * size]
+        elif f0 == 0:
+            data = self.pool[at:at + (frames + 1) // 2]
+        else:
+            from transcode import beam_encode_cached
+            data, _ = beam_encode_cached(self.pcm(key)[f0:f0 + frames])
+        return dict(key=f"{zone_key(key)}@{f0}-{f1}", fmt=fmt, loop=0, loop_start=0,
+                    loop_end=frames - 1 if last else n, frames=frames, data=data)
+
+    def fitted(self, key):
+        """A looping sample resampled so its loop ends by SAMPLE_MAX: (zone, frequency scale). The
+        loop points land on whole frames (ratio = new loop length / old), so the loop stays seamless."""
+        import numpy as np
+        from transcode import beam_encode_cached
+        row = self.table[key & 0x3FFFFFFF]
+        ls, le = row["loop_start"], row["loop_end"]
+        length = le - ls
+        new_length = length * SAMPLE_MAX // le
+        ratio = new_length / length
+        new_ls = round(ls * ratio)
+        while new_ls + new_length > SAMPLE_MAX:
+            new_length -= 1
+            ratio = new_length / length
+            new_ls = round(ls * ratio)
+        src = np.array(self.pcm(key)[:le], dtype=np.float64)
+        n_out = new_ls + new_length + 1
+        x = ls + (np.arange(n_out) - new_ls) / ratio      # each output frame's place in the source
+        half = 24
+        taps = np.arange(-half + 1, half + 1)
+        base = np.floor(x).astype(np.int64)
+        idx = base[:, None] + taps[None, :]
+        frac = x[:, None] - idx
+        # past the loop's end the source goes on at its start, as the AICA plays it
+        wrapped = np.where(idx >= le, ls + (idx - ls) % length, idx)
+        vals = np.where(wrapped >= 0, src[np.clip(wrapped, 0, le - 1)], 0.0)
+        kernel = ratio * np.sinc(ratio * frac) * np.kaiser(2 * half, 8.0)[None, :]
+        out = np.clip(np.round((vals * kernel).sum(axis=1)), -32768, 32767).astype(int).tolist()
+        data, _ = beam_encode_cached(out)
+        zone = dict(key=zone_key(key), fmt=2, loop=1, loop_start=new_ls, loop_end=new_ls + new_length,
+                    frames=n_out, data=data)
+        return zone, ratio      # fewer frames a cycle: the same pitch is a slower step
+
+
+def split_long(voices, samples, flow_end):
+    """Each voice on a one-shot longer than SAMPLE_MAX as a chain of voices, one per piece: a piece
+    stops (its LEA) on the tick the next is keyed on, at the frame the AICA has reached by then
+    (TICK_SAMPLES output samples a tick at the voice's pitch step), so the pieces join without a
+    gap. A cut goes where the sample is quietest in the last SPLIT_SEARCH frames of a piece's
+    room: a piece starts its ADPCM decoder from silence. Returns (voices, cuts made)."""
+    out, cuts = [], 0
+    for v in voices:
+        total = samples.frames(v["key"])
+        if total is None or samples.looped(v["key"]):
+            out.append(v)
+            continue
+        pcm = samples.pcm(v["key"])
+        stop = v["stop"] if v["stop"] is not None else flow_end
+        pieces, f0, t0, pos, t = [], 0, v["start"], 0, v["start"]
+        candidates = []
+        while t < stop and (pos >> 12) < total:
+            pos += TICK_SAMPLES * pitch_step(word_at(v, t, FIELD_PITCH))
+            t += 1
+            f = pos >> 12
+            if f - f0 > SAMPLE_MAX:
+                if not candidates:
+                    sys.exit(f"voice {v['id']}: no tick to cut its sample at")
+                cut_t, cut_f = min(candidates, key=lambda c: (max(abs(x) for x in pcm[max(c[1] - 32, 0):c[1] + 32]), -c[1]))
+                pieces.append((t0, f0, cut_t, cut_f))
+                t0, f0, candidates = cut_t, cut_f, []
+                t, pos = cut_t, cut_f << 12
+                continue
+            if f - f0 >= SAMPLE_MAX - SPLIT_SEARCH and f < total:
+                candidates.append((t, f))
+        if not pieces:
+            out.append(v)
+            continue
+        pieces.append((t0, f0, None, min(total, f0 + SAMPLE_MAX)))
+        cuts += len(pieces) - 1
+        note = dict(v["events"][0][2])
+        for i, (start, a, until, b) in enumerate(pieces):
+            if i:
+                for when, kind, w in v["events"]:
+                    if when < start:
+                        note.update(w)
+            piece = dict(v, start=start, stop=until if until is not None else v["stop"],
+                         piece=(a, b, until is None))
+            body = [e for e in v["events"][1:] if start <= e[0] and (until is None or e[0] < until)]
+            piece["events"] = [(v["start"] if i == 0 else start, "note", dict(note) if i else v["events"][0][2])] + body
+            out.append(piece)
+    for i, v in enumerate(out):
+        v["id"] = i
+    return out, cuts
+
+
 def read_table(path):
     import re
     rows = {}
@@ -186,10 +350,13 @@ def band_buffer(wave, band):
     return (cycle * (64 // count))[:64]
 
 
-def build_voices(records, full_send=False):
+def build_voices(records, full_send=False, freq_scale=None):
     """One voice per occupancy of a game channel: its NOTE words, then each change of words.
-    A NOTE leaves out a send of 0, its setup's."""
-    def voice_words(freq, vol, pan, reverb):
+    A NOTE leaves out a send of 0, its setup's. freq_scale: {sample address: factor} for the
+    samples LongSamples.fitted resampled."""
+    def voice_words(freq, vol, pan, reverb, key=0):
+        if freq_scale and not key & KEY_SYNTH and (key & 0x3FFFFFFF) in freq_scale:
+            freq = round(freq * freq_scale[key & 0x3FFFFFFF])
         w = words(freq, vol, pan)
         w[FIELD_DSP_SEND] = FULL_SEND if full_send else dsp_send(reverb)
         return w
@@ -202,13 +369,13 @@ def build_voices(records, full_send=False):
             if ch in open_:
                 open_.pop(ch)["stop"] = t
             v = dict(id=len(voices), ch=ch, key=key, seq_channel=seq_channel, start=t, stop=None,
-                     words=voice_words(freq, vol, pan, reverb))
+                     words=voice_words(freq, vol, pan, reverb, key))
             v["events"] = [(t, "note", {f: x for f, x in v["words"].items() if f != FIELD_DSP_SEND or x})]
             voices.append(v)
             open_[ch] = v
         elif cmd == UPDATE and ch in open_:
             v = open_[ch]
-            w = voice_words(freq, vol, pan, reverb)
+            w = voice_words(freq, vol, pan, reverb, v["key"])
             changed = {f: x for f, x in w.items() if v["words"].get(f) != x}
             if changed:
                 v["events"].append((t, "patch", changed))
@@ -216,6 +383,57 @@ def build_voices(records, full_send=False):
         elif cmd == STOP and ch in open_:
             open_.pop(ch)["stop"] = t
     return voices
+
+
+def twin_signature(v):
+    """What two voices share to be twins (merge_twins): the sample, the start and stop, the
+    sequence channel and every word change."""
+    return (v["key"], v["start"], v["stop"], v["seq_channel"], repr(v["events"]))
+
+
+def twin_boost(v, twins):
+    """TL steps (0.375 dB) a voice goes up for its twins: n + 1 equal voices in phase are
+    20 log10(n + 1) dB, 16 steps for a pair; but no further than its loudest word allows (TL 0),
+    the same steps for every word so that its fades keep their shape. Returns (steps, short)."""
+    want = round(16 * math.log2(twins + 1))
+    loudest = min([w[FIELD_MIX] >> 8 for _, _, w in v["events"] if FIELD_MIX in w and w[FIELD_MIX] >> 8 != MUTE_TL]
+                  or [0])
+    steps = min(want, loudest)
+    return steps, want - steps
+
+
+def merge_twins(voices):
+    """Some sounds start the same sample twice on the same sub-update, with the same words and the
+    same changes after (two layers of one note). The N64 adds them in phase: one voice 6 dB up. On
+    the AICA the firmware keys the second about 24 samples after the first (a comb, dips near
+    800 Hz), and a host backend keys both on one sample, often past full scale. Each such group is
+    one voice here, louder by twin_boost; its reverb send (IMXL, 3 dB steps) by as much, up to 15.
+    Returns the voices, renumbered, and the most TL steps a voice stays under its group."""
+    groups, order = {}, []
+    for v in voices:
+        sig = twin_signature(v)
+        if sig not in groups:
+            groups[sig] = []
+            order.append(sig)
+        groups[sig].append(v)
+    out, short_most = [], 0
+    for sig in order:
+        group = groups[sig]
+        v = group[0]
+        if len(group) > 1:
+            steps, short = twin_boost(v, len(group) - 1)
+            short_most = max(short_most, short)
+            for w in [e[2] for e in v["events"]] + [v["words"]]:
+                if FIELD_MIX in w and (w[FIELD_MIX] >> 8) != MUTE_TL:
+                    w[FIELD_MIX] -= steps << 8
+                if w.get(FIELD_DSP_SEND):
+                    imxl = min(((w[FIELD_DSP_SEND] >> 4) & 15) + round(steps * 0.375 / 3), 15)
+                    w[FIELD_DSP_SEND] = (w[FIELD_DSP_SEND] & ~0xF0) | (imxl << 4)
+            v["twins"] = len(group) - 1
+        out.append(v)
+    for i, v in enumerate(out):
+        v["id"] = i
+    return out, short_most
 
 
 def eg_ad(r):
@@ -531,9 +749,29 @@ def main():
     print(f"{sub_rate:.3f} sub-updates/s ({how}); AICAflow clock {AFX_RATE:.3f} ticks/s")
 
     zones, zone_of = [], {}
+    samples = LongSamples(table, pool, args.table)
+    fitted, freq_scale = {}, {}
+    for key in sorted({r[6] for r in records if r[1] == START}):
+        if samples.frames(key) and samples.looped(key):
+            zone, factor = samples.fitted(key)
+            fitted[zone["key"]] = zone
+            freq_scale[key & 0x3FFFFFFF] = factor
+            print(f"sample {zone['key']}: {samples.frames(key)} frames resampled to {zone['frames']}, "
+                  f"loop {zone['loop_start']}-{zone['loop_end']}, frequency x {factor:.5f}")
 
-    def zone_index(key):
+    def zone_index(v):
+        key = v["key"]
         zk = zone_key(key)
+        if "piece" in v:
+            a, b, last = v["piece"]
+            zk = f"{zk}@{a}-{b}"
+            if zk not in zone_of:
+                zones.append(samples.piece(key, a, b, last))
+                zone_of[zk] = len(zones) - 1
+            return zone_of[zk]
+        if zk in fitted and zk not in zone_of:
+            zones.append(fitted[zk])
+            zone_of[zk] = len(zones) - 1
         if zk not in zone_of:
             if key & KEY_SYNTH:
                 pcm = band_buffer(waves[key & 0xFF], (key >> 24) & 0xF)
@@ -544,9 +782,10 @@ def main():
                 if row is None:
                     sys.exit(f"sample key {key & 0x3FFFFFFF:#x} is not in the table")
                 frames, nbytes = row["frames"], row["bytes"]
-                if key & KEY_STREAM or frames > 65534:
-                    print(f"warning: sample {zk} has {frames} frames; truncated to 65534")
-                    frames = 65534
+                if key & KEY_STREAM or frames > SAMPLE_FRAMES_MAX:
+                    # Only a voice that never plays past SAMPLE_MAX frames gets here (split_long).
+                    print(f"sample {zk} has {frames} frames; its notes play no further than {SAMPLE_FRAMES_MAX}")
+                    frames = SAMPLE_FRAMES_MAX
                     nbytes = min(nbytes, {0: frames * 2, 1: frames, 2: frames // 2}[row["fmt"]])
                 loop_end = row["loop_end"] if row["loop"] else frames - 1
                 loop_start = row["loop_start"]
@@ -560,8 +799,18 @@ def main():
             zone_of[zk] = len(zones) - 1
         return zone_of[zk]
 
-    voices = build_voices(records, args.full_send)
+    voices = build_voices(records, args.full_send, freq_scale)
+    before = len(voices)
+    voices, lost = merge_twins(voices)
+    if len(voices) != before:
+        print(f"{before - len(voices)} twin voices merged into their pair's other voice (+6 dB)"
+              + (f"; one stays {lost} TL steps ({lost * 0.375:.2f} dB) under the pair" if lost else ""))
     last_tick = max((v["stop"] if v["stop"] is not None else v["events"][-1][0]) for v in voices)
+    voices, cuts = split_long(voices, samples, last_tick + args.tail)
+    if cuts:
+        if args.loop or args.continuous:
+            sys.exit("a long sample's pieces in a looping flow: not supported")
+        print(f"{cuts} cuts: long samples played as chained pieces")
     loop_tick = end = None
     links = {}
     if args.loop:
@@ -603,7 +852,7 @@ def main():
             if t >= end:
                 break
             if kind == "note":
-                events.append((t, 1, OP_NOTE, ch, zone_index(v["key"]), w))
+                events.append((t, 1, OP_NOTE, ch, zone_index(v), w))
             else:
                 events.append((t, 2, OP_PATCH, ch, 0, w))
         if v["stop"] is not None and v["stop"] < end:
@@ -651,7 +900,8 @@ def main():
     out.with_suffix(".json").write_text(json.dumps(dict(
         log=str(Path(args.log).resolve()), player=args.player, full_send=args.full_send, sub_rate=sub_rate, sub_rate_source=how,
         first_sub=first, afx_rate=[AFX_RATE_NUM, AFX_RATE_DEN], loop_tick=loop_tick, end=end,
-        zones=[z["key"] for z in zones], events=len(spread), delayed_events=delayed), indent=1))
+        zones=[z["key"] for z in zones], events=len(spread), delayed_events=delayed,
+        freq_scale={f"{k:#x}": f for k, f in freq_scale.items()}), indent=1))
     print(f"{len(zones)} setups, {len(spread)} events ({delayed} moved later to fit a tick's budget) on "
           f"{channels} channels, {end} ticks, {sum(len(z['data']) for z in zones)} sample bytes -> {out.with_suffix('.job')}")
     tool = Path(args.afx_sm64)

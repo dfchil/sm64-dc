@@ -26,6 +26,16 @@
 #include <aicaflow/host.h>
 #include <aicaflow/bank.h>
 #include <aicaflow/codec.h>
+#include <aicaflow/song.h>
+#ifdef TARGET_PC_ENDJINN
+/* The host builds: the AICA is AICAflow's software one, on the bus its host backend provides
+ * (driver/host/shim/dc/g2bus.h maps the library's own accesses the same way). */
+#include <stdint.h>
+uint32_t afx_host_g2_read_32(uintptr_t address);
+void afx_host_g2_write_32(uintptr_t address, uint32_t value);
+#define g2_read_32 afx_host_g2_read_32
+#define g2_write_32 afx_host_g2_write_32
+#endif
 
 #include "sm64_aicaflow.h"
 #include "sm64_sfx_reverb.h"
@@ -124,6 +134,35 @@ static u32 sMissingSfx[256];
 static u32 sMissingSfxCount;
 static int sReady;
 
+/* SM64_SFX_LOG=<file> (native host builds): every call the game makes in here, one line each, led by
+ * the game frame (sm64_afx_tick count); floats as %a, exact. tools/aica/sfx_test.py turns a log into
+ * the test script build/sfx_test plays on the console and here (tools/aica/sfx_test/). */
+#if defined(TARGET_PC_ENDJINN) && !defined(__EMSCRIPTEN__)
+static FILE *sLog;
+static u32 sLogTick;
+static int sLogOpened;
+static s16 sLogLevel = -32768;   /* gCurrLevelNum as last logged (L) */
+static void log_open(void) {
+    sLogOpened = 1;
+    const char *path = getenv("SM64_SFX_LOG");
+    if (path != NULL && *path) sLog = fopen(path, "w");
+}
+#define SFXLOG(...)                                                                                       \
+    do {                                                                                                  \
+        if (!sLogOpened) log_open();                                                                      \
+        if (sLog) {                                                                                       \
+            if (gCurrLevelNum != sLogLevel) fprintf(sLog, "%lu L %d\n", (unsigned long) sLogTick, gCurrLevelNum); \
+            sLogLevel = gCurrLevelNum;                                                                    \
+            fprintf(sLog, "%lu ", (unsigned long) sLogTick); fprintf(sLog, __VA_ARGS__); fputc('\n', sLog); \
+        }                                                                                                 \
+    } while (0)
+#else
+#define SFXLOG(...) ((void) 0)
+#endif
+#if defined(TARGET_PC_ENDJINN) && !defined(__EMSCRIPTEN__)
+static struct SfxLogLast { u32 bits; f32 v, p, f; int e; u8 r; } sSfxLogLast[SFX_CHANNELS];
+#endif
+
 /* The running level's pack, whole, in main RAM (pack_load); NULL if it did not fit there. */
 static u8 *sLevelPack;
 static u32 sLevelPackBytes;
@@ -152,19 +191,44 @@ static int read_file(const char *path, void **out, u32 *bytes) {
     return 0;
 }
 
-/* bank fills the flow's bank slot 0, and also (unless NULL) slot 1 (AFX_FLAG_BANKS). */
+/* bank fills the flow's bank slot 0, and also (unless NULL) slot 1 (AFX_FLAG_BANKS). A looping
+ * asset is a song (AFM, firmware ABI 14: an intro and a body that goes on into itself), which loads
+ * against its banks as a flow does and then plays through the same instance calls. */
 static int flow_upload(Asset *a, afx_bank_t *bank, afx_bank_t *also, const void *data, u32 bytes) {
-    afx_file_header_t h;
     const afx_bank_t *const banks[2] = { bank, also };
-    int result = afx_flow_upload(banks, also ? 2 : 1, data, bytes, &a->flow);
+    const u8 *map = NULL;
+    u32 lanes = 0;
+    int result;
     a->lanes = 0;
-    if (!result && afx_file_validate(data, bytes, &h) == AFX_OK && (h.flags & AFX_FLAG_LANES)) {
-        const u8 *map = (const u8 *) data + h.image_offset + h.setup_count * AFX_SETUP_BYTES;
-        for (u32 i = 0; i < h.required_channels; i++) {
-            if (map[i] >= a->lanes) a->lanes = map[i] + 1;
+    if (bytes >= sizeof(afx_song_header_t) && !memcmp(data, "AFM1", 4)) {
+        afx_song_header_t h;
+        result = afx_song_load(banks, also ? 2 : 1, data, bytes, &a->flow);
+        memcpy(&h, data, sizeof(h));
+        if (!result && (h.flags & AFX_FLAG_LANES)) {
+            map = (const u8 *) data + h.image_offset + AFX_SONG_IMAGE_HEADER_BYTES + h.setup_count * AFX_SETUP_BYTES;
+            lanes = h.channels;
+        }
+    } else {
+        afx_file_header_t h;
+        result = afx_flow_upload(banks, also ? 2 : 1, data, bytes, &a->flow);
+        if (!result && afx_file_validate(data, bytes, &h) == AFX_OK && (h.flags & AFX_FLAG_LANES)) {
+            map = (const u8 *) data + h.image_offset + h.setup_count * AFX_SETUP_BYTES;
+            lanes = h.required_channels;
         }
     }
+    for (u32 i = 0; map && i < lanes; i++) {
+        if (map[i] >= a->lanes) a->lanes = map[i] + 1;
+    }
     return result;
+}
+
+/* An asset's control file: its flow (.afx), or a looping asset's song (.afm). */
+static int read_control(const char *stem, void **data, u32 *bytes) {
+    char path[128];
+    snprintf(path, sizeof(path), "%s/%s.afx", DC_AICAFLOW_ROOT, stem);
+    if (read_file(path, data, bytes) == 0) return 0;
+    snprintf(path, sizeof(path), "%s/%s.afm", DC_AICAFLOW_ROOT, stem);
+    return read_file(path, data, bytes);
 }
 
 /* Assets a scene will load from their own files, read into main RAM ahead of time at a load point,
@@ -203,8 +267,7 @@ static void prefetch(const char *stem, u8 keep) {
 #endif
     snprintf(path, sizeof(path), "%s/%s.afb", DC_AICAFLOW_ROOT, stem);
     int ok = read_file(path, &sPrefetch[i].afb, &sPrefetch[i].afb_bytes) == 0;
-    snprintf(path, sizeof(path), "%s/%s.afx", DC_AICAFLOW_ROOT, stem);
-    ok = ok && read_file(path, &sPrefetch[i].afx, &sPrefetch[i].afx_bytes) == 0;
+    ok = ok && read_control(stem, &sPrefetch[i].afx, &sPrefetch[i].afx_bytes) == 0;
 #ifdef DC_PROF
     char name[32];
     snprintf(name, sizeof(name), "ram:%s", stem);
@@ -240,8 +303,7 @@ static int asset_load_files(Asset *a, const char *stem, u32 id, u32 *bytes) {
     snprintf(path, sizeof(path), "%s/%s.afb", DC_AICAFLOW_ROOT, stem);
     int result = afx_bank_load_file(&a->bank, path);
     if (result) return result;
-    snprintf(path, sizeof(path), "%s/%s.afx", DC_AICAFLOW_ROOT, stem);
-    result = read_file(path, &flow, bytes) ? -1 : flow_upload(a, &a->bank, NULL, flow, *bytes);
+    result = read_control(stem, &flow, bytes) ? -1 : flow_upload(a, &a->bank, NULL, flow, *bytes);
     free(flow);
     if (result) {
         afx_bank_release(&a->bank);
@@ -756,10 +818,12 @@ static void arm7_stack_report(void) {
 #endif
 
 void sm64_afx_menu_enter(void) {
+    SFXLOG("N");
     if (gCurrLevelNum != 1) sMenuOver = gCurrLevelNum;
 }
 
 void sm64_afx_scene_prepare(s16 level) {
+    SFXLOG("Q %d", (int) level);
     if (level != 1) sMenuOver = -1;
     if (!sReady || level == sSceneLevel) return;
     /* The credits' song plays on through their levels, whose packs stay out. */
@@ -794,6 +858,14 @@ void sm64_afx_scene_prepare(s16 level) {
 }
 
 int sm64_afx_init(void) {
+#ifdef TARGET_PC_ENDJINN
+    /* SM64_NO_SOUND (the web page's ?nosound): no AICA at all, for a slow machine. Every call in
+     * here then does nothing, as on a console whose firmware failed to start. */
+    if (getenv("SM64_NO_SOUND") != NULL) {
+        printf("AICAFLOW: off (SM64_NO_SOUND)\n");
+        return -1;
+    }
+#endif
     int result = afx_init(gAicaflowFirmware, gAicaflowFirmwareSize);
     printf("AICAFLOW: init %d (firmware %u bytes, assets from %s)\n", result, gAicaflowFirmwareSize,
            DC_AICAFLOW_ROOT);
@@ -821,6 +893,7 @@ static u8 send_code(u8 reverb) {
  * calibrated echo (afx_dsp_program_demo) does, where the prefab keeps a quarter for headroom.
  * The longest preset (0x1000 at 32 kHz, 5645 samples) fits the smallest ring (RBL 0, 8 Ki). */
 void sm64_afx_reverb(u16 windowSize, u16 gain) {
+    SFXLOG("R %u %u", (unsigned) windowSize, (unsigned) gain);
 #if DC_AICAFLOW_REVERB
     static u16 sReverbSamples;
     static s16 sReverbFeedback;
@@ -846,6 +919,7 @@ void sm64_afx_reverb(u16 windowSize, u16 gain) {
 int gDcReverbOn = DC_AICAFLOW_REVERB;
 
 void sm64_afx_reverb_returns(void) {
+    SFXLOG("E %d", gDcReverbOn);
 #if DC_AICAFLOW_REVERB
     if (sReady) afx_dsp_scene_returns(gDcReverbOn != 0);   /* no program yet: the next one applies it */
 #endif
@@ -885,6 +959,7 @@ static void music_mute_step(Music *m) {
 }
 
 int sm64_afx_play_sequence(u8 player, u8 seqId) {
+    SFXLOG("Y %u %u %d", player, seqId, (int) scene_level());
     if (!sReady || player >= MUSIC_PLAYERS) return 0;
     u8 seq = seqId & 0x7f;
     if (seq == 0) {   /* SEQ_SOUND_PLAYER in a music player: a level without music */
@@ -934,6 +1009,11 @@ int sm64_afx_music_playing(u8 player) {
 }
 
 void sm64_afx_music_gain(u8 player, f32 gain) {
+#if defined(TARGET_PC_ENDJINN) && !defined(__EMSCRIPTEN__)
+    static f32 last[MUSIC_PLAYERS] = { -1.0f, -1.0f };
+    if (gain != last[player]) SFXLOG("G %u %a", player, (double) gain);
+    last[player] = gain;
+#endif
     sMusic[player].gain = gain;
     music_apply_gain(&sMusic[player]);
 }
@@ -947,6 +1027,20 @@ static const struct { u8 seq; u16 masks[3]; } sSongLanes[] = {
 };
 
 void sm64_afx_music_channels(u8 player, u16 enabled, const f32 *scale) {
+#if defined(TARGET_PC_ENDJINN) && !defined(__EMSCRIPTEN__)
+    {
+        static u16 lastOn[MUSIC_PLAYERS];
+        static f32 lastScale[MUSIC_PLAYERS][16];
+        if (enabled != lastOn[player] || memcmp(scale, lastScale[player], sizeof(lastScale[player]))) {
+            SFXLOG("C %u %04X %a %a %a %a %a %a %a %a %a %a %a %a %a %a %a %a", player, enabled, (double) scale[0],
+                   (double) scale[1], (double) scale[2], (double) scale[3], (double) scale[4], (double) scale[5],
+                   (double) scale[6], (double) scale[7], (double) scale[8], (double) scale[9], (double) scale[10],
+                   (double) scale[11], (double) scale[12], (double) scale[13], (double) scale[14], (double) scale[15]);
+            lastOn[player] = enabled;
+            memcpy(lastScale[player], scale, sizeof(lastScale[player]));
+        }
+    }
+#endif
     Music *m = &sMusic[player];
     u8 values[32] = { 0 };
     u32 mask = 0;
@@ -973,6 +1067,7 @@ void sm64_afx_music_channels(u8 player, u16 enabled, const f32 *scale) {
 }
 
 void sm64_afx_music_stop(u8 player) {
+    SFXLOG("Z %u", player);
     Music *m = &sMusic[player];
     if (m->inst) {
         DBG("AFXDBG t=%lu stop player=%u\n", (unsigned long) sTicks, player);
@@ -983,6 +1078,10 @@ void sm64_afx_music_stop(u8 player) {
 }
 
 void sm64_afx_sfx_start(u8 channel, u32 soundBits) {
+    SFXLOG("S %u %08lX %d", channel, (unsigned long) soundBits, (int) scene_level());
+#if defined(TARGET_PC_ENDJINN) && !defined(__EMSCRIPTEN__)
+    sSfxLogLast[channel].bits = 0;   /* the new sound's first place is logged in full */
+#endif
     if (!sReady) return;
     sm64_afx_scene_prepare(scene_level());
     SfxChannel *c = &sChannel[channel];
@@ -1029,10 +1128,16 @@ void sm64_afx_sfx_start(u8 channel, u32 soundBits) {
 }
 
 int sm64_afx_sfx_active(u8 channel) {
-    return sChannel[channel].inst && !gone(sChannel[channel].inst);
+    int active = sChannel[channel].inst && !gone(sChannel[channel].inst);
+#if defined(TARGET_PC_ENDJINN) && !defined(__EMSCRIPTEN__)
+    if (!active && sSfxLogLast[channel].bits) SFXLOG("D %u", channel);   /* it ended by itself */
+    if (!active) sSfxLogLast[channel].bits = 0;
+#endif
+    return active;
 }
 
 void sm64_afx_sfx_stop(u8 channel) {
+    SFXLOG("X %u", channel);
     stop_inst(sChannel[channel].inst);
     sChannel[channel].inst = 0;
 }
@@ -1045,6 +1150,20 @@ void sm64_afx_sfx_stop(u8 channel) {
  * product / 255). The menu bank has the script's send alone, and plays on under the pause menu. */
 void sm64_afx_sfx_place(u8 channel, u32 soundBits, f32 volume, f32 pan, f32 pitch, int echo) {
     SfxChannel *c = &sChannel[channel];
+#if defined(TARGET_PC_ENDJINN) && !defined(__EMSCRIPTEN__)
+    {   /* with the send sm64_sound_reverb gives (the replay has no game to ask) */
+        struct SfxLogLast *last = sSfxLogLast;
+        u8 r = echo ? sm64_sound_reverb(soundBits, volume, c->script) : 0;
+        if (c->inst && (last[channel].bits != soundBits || last[channel].v != volume || last[channel].p != pan
+                        || last[channel].f != pitch || last[channel].e != echo || last[channel].r != r)) {
+            SFXLOG("P %u %08lX %a %a %a %d %u", channel, (unsigned long) soundBits, (double) volume, (double) pan,
+                   (double) pitch, echo, r);
+            last[channel].bits = soundBits; last[channel].v = volume; last[channel].p = pan;
+            last[channel].f = pitch; last[channel].e = echo; last[channel].r = r;
+        }
+        if (c->inst == 0) last[channel].bits = 0;
+    }
+#endif
     if (!c->inst) return;
     f32 heard = sMuted && channel != MENU_BANK ? 0.0f : volume * c->fade;
     u8 gain = heard <= 0.0f ? 0 : heard >= 1.0f ? 255 : (u8) (heard * 255.0f + 0.5f);
@@ -1075,15 +1194,18 @@ void sm64_afx_sfx_place(u8 channel, u32 soundBits, f32 volume, f32 pan, f32 pitc
 }
 
 void sm64_afx_sfx_fade(u8 channel, u16 ticks) {
+    SFXLOG("F %u %u", channel, (unsigned) ticks);
     sChannel[channel].fadeStep = ticks ? sChannel[channel].fade / (f32) ticks : sChannel[channel].fade;
 }
 
 void sm64_afx_mute(u8 muted) {
+    SFXLOG("M %u", muted);
     sMuted = muted;
 }
 
 /* sound_reset: as disable_all_sequence_players does to the sequencer. */
 void sm64_afx_stop_all(void) {
+    SFXLOG("A");
     for (int p = 0; p < MUSIC_PLAYERS; p++) sm64_afx_music_stop((u8) p);
     for (int i = 0; i < SFX_CHANNELS; i++) {
         stop_inst(sChannel[i].inst);
@@ -1096,11 +1218,26 @@ void sm64_afx_stop_all(void) {
 
 /* AICA's MONO bit, in the register that holds the master volume too: that does not read back, so
  * this writes the full volume the firmware sets at start. */
+static u32 sMonoBit;
+static u8 sSilent;
+
 void sm64_afx_mono(u8 mono) {
-    g2_write_32(0xa0702800, mono ? 0x800fu : 0x000fu);
+    SFXLOG("O %u", mono);
+    sMonoBit = mono ? 0x8000u : 0;
+    if (sReady) g2_write_32(0xa0702800, sMonoBit | (sSilent ? 0u : 0x000fu));
+}
+
+/* Show star's way back (tas_slice.c) replays the player's moves fast: the master volume is 0 then. */
+void sm64_afx_silence(u8 silent) {
+    SFXLOG("H %u", silent);
+    sSilent = silent;
+    if (sReady) g2_write_32(0xa0702800, sMonoBit | (silent ? 0u : 0x000fu));
 }
 
 void sm64_afx_tick(void) {
+#if defined(TARGET_PC_ENDJINN) && !defined(__EMSCRIPTEN__)
+    sLogTick++;
+#endif
     if (!sReady) return;
     for (int i = 0; i < SFX_CHANNELS; i++) {
         SfxChannel *c = &sChannel[i];
