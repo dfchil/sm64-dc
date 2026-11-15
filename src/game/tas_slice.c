@@ -19,6 +19,7 @@
 #include "area.h"
 #include "buffers/buffers.h"
 #include "camera.h"
+#include "engine/math_util.h"
 #include "game_init.h"
 #include "ingame_menu.h"
 #include "level_update.h"
@@ -148,6 +149,10 @@ static u32 sSlicesExact;
 static FILE *sCapture;
 #ifdef DC_TAS_MENU
 static void tas_menu_build(void);
+static void own_capture(void);
+static s32 show_warp(s16 *destLevel, s16 *destArea, s16 *destWarpNode, s32 *arg);
+static void show_back(void);
+static s32 sShow;   // Show star: 1 while its replay plays, 2 while the player's own game comes back
 #endif
 
 static u32 item_bytes(void) {
@@ -269,8 +274,12 @@ extern void dc_tas_stop(void);
 #endif
 
 // initiate_warp: once a slice's level is left, the next level change goes to the next slice.
-void tas_slice_warp(s16 *destLevel, s16 *destArea, s16 *destWarpNode, s32 *arg) {
+// Nonzero: the destination must be loaded as a new level, even where it is the current one.
+s32 tas_slice_warp(s16 *destLevel, s16 *destArea, s16 *destWarpNode, s32 *arg) {
 #ifdef DC_TAS_MENU
+    if (show_warp(destLevel, destArea, destWarpNode, arg)) {
+        return 1;   // Show star's way back: the player's level start, also from the same level
+    }
     // A replay the menu could not start in the level (tas_menu_level_change): from this level change.
     if (sSlices != NULL && sPlayNext == 0 && sPlayCount > 0 && *destLevel != gCurrLevelNum
         && (sPending = next_slice()) != NULL) {
@@ -279,11 +288,11 @@ void tas_slice_warp(s16 *destLevel, s16 *destArea, s16 *destWarpNode, s32 *arg) 
         *destWarpNode = sPending->warp.nodeId;
         *arg = (s32) sPending->warp.arg;
         D_8032C9E0 = 1;
-        return;
+        return 0;
     }
 #endif
     if (sSlices == NULL || sPlayNext == 0 || *destLevel == gCurrLevelNum) {
-        return;
+        return 0;
     }
     if (sPlayNext >= sPlayCount && !gTasSlicesDone) {
         gTasSlicesDone = 1;
@@ -315,6 +324,7 @@ void tas_slice_warp(s16 *destLevel, s16 *destArea, s16 *destWarpNode, s32 *arg) 
         *arg = (s32) sPending->warp.arg;
         D_8032C9E0 = 1;   // no act selector: the slice has the act
     }
+    return 0;
 }
 
 // A slice that ended exactly as in the full movie arrives where the movie's next slice starts, at
@@ -424,6 +434,10 @@ void tas_slice_init_level(void) {
         sPlayCount = sPlayNext = 0;
         sPlaying = -1;
     }
+    if (sPending != NULL && sShow == 2) {
+        show_back();
+        return;
+    }
 #endif
     if (sPending != NULL) {
         slice_check_end();
@@ -442,6 +456,9 @@ void tas_slice_init_level(void) {
         dc_tas_seek(sPending->sample);
         sPending = NULL;
     }
+#ifdef DC_TAS_MENU
+    own_capture();
+#endif
 }
 
 #ifdef DC_TAS_MENU
@@ -476,6 +493,7 @@ static char sHelp[320];
 extern s32 gTasSaveInMemory;
 extern unsigned int dc_tas_samples(void);
 extern s32 tas_menu_level_change(const struct WarpDest *dest);   // level_update.c
+extern int dc_tas_playing(void);   // controller_entry_point.c
 
 static const char *const sCourseShort[] = {
     "Castle", "BoB", "WF", "JRB", "CCM", "BBH", "HMC", "LLL", "SSL", "DDD", "SL", "WDW", "TTM",
@@ -654,13 +672,14 @@ const char *tas_menu_help(s32 entry) {
     if (entry <= 0 || entry >= tas_menu_count()) {
         snprintf(sHelp, sizeof(sHelp),
                  "The 120-star TAS, a star or two or the whole run, over your game from the next "
-                 "level change. Saves stay off the VMU from then on. A here: the pad plays again.");
+                 "level change, with the TAS's save (the VMU's is left alone). Off: the pad plays "
+                 "again as the menu closes, from your VMU save at the title.");
         return sHelp;
     }
     if (entry == 1) {
         snprintf(sHelp, sizeof(sHelp),
-                 "The whole 120-star run, from the castle grounds to the credits: %d sections, "
-                 "%u:%02u:%02u. A: play it.",
+                 "The whole 120-star run, from the intro to The End, then the title with your VMU "
+                 "save: %d sections, %u:%02u:%02u. A: play it.",
                  (int) sSectionCount, (unsigned) (total / 3600), (unsigned) (total / 60 % 60),
                  (unsigned) (total % 60));
         return sHelp;
@@ -691,7 +710,13 @@ const char *tas_menu_help(s32 entry) {
     return sHelp;
 }
 
+static s32 sWholeRun;   // the menu's whole run: it plays the movie to its end
+
+static void show_stop(void);
+
 static void menu_stop(void) {
+    show_stop();
+    sWholeRun = 0;
     sPending = NULL;
     sPlayCount = sPlayNext = 0;
     sPlaying = sEnded = -1;
@@ -716,12 +741,25 @@ static void menu_play(s32 movie, const char *what) {
 }
 
 // Entry 0 gives the game back to the controller, 1 plays the whole run, the others a section.
-void tas_menu_start(s32 entry) {
+extern void tas_menu_reset_game(void);   // level_update.c
+// Off: the pad plays again. After a replay or a level select the save was the movie's: the
+// player's comes back from the VMU, and in a level the game goes back to the title.
+static void menu_off(void) {
     menu_stop();
+    printf("TAS: the controller plays\n");
+    if (gTasSaveInMemory) {
+        gTasSaveInMemory = 0;
+        save_file_load_all();
+        tas_menu_reset_game();
+        printf("TAS: the save is the VMU's again\n");
+    }
+}
+void tas_menu_start(s32 entry) {
     if (entry <= 0 || entry >= tas_menu_count()) {
-        printf("TAS: the controller plays\n");
+        menu_off();
         return;
     }
+    menu_stop();
     if (entry == 1) {
         for (u32 i = 0; i < sSliceCount && sPlayCount < ARRAY_COUNT(sPlaylist); i++) {
             sPlaylist[sPlayCount++] = (s32) i;
@@ -731,7 +769,102 @@ void tas_menu_start(s32 entry) {
         sPlaylist[sPlayCount++] = sSections[entry - 2].slice;
         sPlayOn = 0;
     }
+    sWholeRun = entry == 1;
     menu_play(1, sMenuLabels[entry]);
+}
+
+// The sections as a player's chapters (web_endjinn.mk WEB_TAS_ONLY: Previous and Next). The movie
+// is in the last section whose slice it has reached, in a replay or played from power-on alike.
+s32 tas_section_count(void) {
+    return sSectionCount;
+}
+
+const char *tas_section_label(s32 k) {
+    return k >= 0 && k < sSectionCount ? sSections[k].label : "";
+}
+
+// Its course and the names of its stars, as the TAS row's help has them.
+size_t tas_section_title(s32 k, char *out, size_t room) {
+    if (k < 0 || k >= sSectionCount || room == 0) {
+        return 0;
+    }
+    const struct TasSection *t = &sSections[k];
+    s32 level = slice_at(t->slice)->warp.levelNum;
+    u8 course = t->count ? t->star[0][0] : (u8) gLevelToCourseNumTable[level - 1];
+    size_t n = course_name(out, room, course);
+    if ((level == LEVEL_BOWSER_1 || level == LEVEL_BOWSER_2 || level == LEVEL_BOWSER_3) && n + 1 < room) {
+        n += (size_t) snprintf(out + n, room - n, level == LEVEL_BOWSER_3 ? ": the last fight" : ": the fight for the key");
+    }
+    for (u8 i = 0; i < t->count && i < SECTION_STARS && n + 4 < room; i++) {
+        n += (size_t) snprintf(out + n, room - n, i ? ", " : ": ");
+        if (n + 1 < room) {
+            n += star_name(out + n, room - n, t->star[i][0], t->star[i][1]);
+        }
+    }
+    return n < room ? n : room - 1;
+}
+
+u32 tas_section_sample(s32 k) {
+    return k >= 0 && k < sSectionCount ? slice_at(sSections[k].slice)->sample : 0;
+}
+
+s32 tas_section_now(void) {
+    u32 now = dc_tas_frame();
+    s32 k = -1;
+    for (s32 i = 0; i < sSectionCount && slice_at(sSections[i].slice)->sample <= now; i++) {
+        k = i;
+    }
+    return k;
+}
+
+// The whole run from section k on, as the TAS row's "All 120 stars" plays it from the start.
+void tas_section_play(s32 k) {
+    if (k < 0 || k >= sSectionCount) {
+        return;
+    }
+    menu_stop();
+    for (u32 i = sSections[k].slice; i < sSliceCount && sPlayCount < ARRAY_COUNT(sPlaylist); i++) {
+        sPlaylist[sPlayCount++] = (s32) i;
+    }
+    sPlayOn = 1;
+    sWholeRun = 1;
+    menu_play(1, sSections[k].label);
+}
+
+// "The End" (levels/ending/script.c), once a frame; nonzero leaves it for the splash screen, as
+// at power-on. The menu's whole run ends there: ten seconds later the pad plays again, from the
+// VMU's save. An Off where no level ran leaves at once. Otherwise the end screen stays, as on
+// the N64.
+extern s32 tas_menu_title_pending(void);   // level_update.c
+s32 tas_ending_wait(UNUSED s16 arg, UNUSED s32 reg) {
+    static u32 frames;
+#ifdef WEB_TAS_ONLY
+    // The page (web_endjinn.mk WEB_TAS_ONLY) plays the run again: after 10 seconds of the end screen
+    // the game goes back to the splash screen with the movie from power-on, and the whole run from
+    // its first slice, the game's start, whose state comes back as the file select starts the game.
+    if (++frames >= 30 * 10) {
+        frames = 0;
+        printf("TAS: the run again, from the start\n");
+        menu_stop();
+        for (u32 i = 0; i < sSliceCount && sPlayCount < ARRAY_COUNT(sPlaylist); i++) {
+            sPlaylist[sPlayCount++] = (s32) i;
+        }
+        sPlayOn = 1;
+        sWholeRun = 1;
+        gTasSaveInMemory = 1;
+        dc_tas_seek(0);
+        return 1;
+    }
+    return 0;
+#endif
+    if (!sWholeRun) {
+        frames = 0;
+    } else if (++frames >= 30 * 10) {
+        frames = 0;
+        printf("TAS: the whole run is over\n");
+        menu_off();
+    }
+    return tas_menu_title_pending();
 }
 
 // The level select: each of the 120 stars (and the Bowser fights) by course, played by the
@@ -808,7 +941,8 @@ const char *tas_level_help(s32 entry) {
     if (entry <= 0 || entry >= tas_level_count()) {
         snprintf(sHelp, sizeof(sHelp),
                  "Each star, and the Bowser fights, to play yourself: from the save and the moment the "
-                 "TAS had when it entered that level for it. Saves stay off the VMU from then on.");
+                 "TAS had when it entered that level for it (the VMU's save is left alone). Off: "
+                 "your VMU save again, from the title, as the menu closes.");
         return sHelp;
     }
     const struct TasLevel *l = &sLevels[entry - 1];
@@ -836,9 +970,13 @@ const char *tas_level_help(s32 entry) {
     return sHelp;
 }
 
-// Entry 0 does nothing (the TAS replay row's Off gives a running replay's controller back).
+// Entry 0 is Off, as in the TAS replay row.
 void tas_level_start(s32 entry) {
-    if (entry <= 0 || entry >= tas_level_count()) {
+    if (entry <= 0) {
+        menu_off();
+        return;
+    }
+    if (entry >= tas_level_count()) {
         return;
     }
     menu_stop();
@@ -846,6 +984,315 @@ void tas_level_start(s32 entry) {
     sPlayOn = 0;
     menu_play(0, sLevelLabels[entry]);
 }
+
+
+// Show star (the debug menu's row): the TAS's way to a star of the level the player is in, and
+// then the player's own game again, exactly where it was. At each level start the controller plays
+// (init_level), the state is kept as a slice is (own_capture), and from then on every pad read is
+// logged. After the star's replay the level starts again from that state and the log plays, as
+// fast as the console runs it, with the picture held and the sound off: the game logic computes
+// what it did before, so the player is back where the menu was opened.
+#define OWN_PADS (30 * 60 * 36)      // pad reads logged per level: 36 minutes
+
+static struct SliceHeader *sOwn;     // the player's level start, as a slice
+static u32 *sOwnPads;
+static u32 sOwnCount;                // pad reads logged since that start
+static s32 sOwnLogging;              // 0: no start kept, or the log ran full
+static u32 sFastNext, sFastEnd;      // the log's reads the way back plays
+static s32 sShowSaveInMemory;        // gTasSaveInMemory before the replay
+static u8 sShowCourse, sShowStar;    // the star; sShowStar 7: none (a Bowser fight)
+static s32 sShowAfter;               // frames left to show once the star is got
+static s32 sShowEntries[8];          // Show star's labels: level select entries of this course
+static const char *sShowLabels[8];
+static s32 sShowCount;
+
+// What the way back must arrive at: Mario's state and the clocks when Show star was pressed.
+struct ShowMark {
+    u32 timer;
+    u16 seed;
+    s16 coins, health, area;
+    u32 action;
+    Vec3f pos, vel;
+};
+static struct ShowMark sMark;
+
+static void show_mark(struct ShowMark *m) {
+    struct MarioState *ms = &gMarioStates[0];
+    memset(m, 0, sizeof(*m));
+    m->timer = gGlobalTimer;
+    m->seed = tas_random_seed16();
+    m->coins = ms->numCoins;
+    m->health = ms->health;
+    m->area = gCurrAreaIndex;
+    m->action = ms->action;
+    vec3f_copy(m->pos, ms->pos);
+    vec3f_copy(m->vel, ms->vel);
+}
+
+#ifdef DC_AICAFLOW
+extern void sm64_afx_silence(u8 silent);   // sm64_aicaflow.c
 #endif
 
+// init_level, where the controller plays from: the start the log replays from.
+static void own_capture(void) {
+    if (sSlices == NULL || sShow != 0 || dc_tas_playing()) {
+        return;
+    }
+    if (sOwn == NULL) {
+        sOwn = malloc(sSliceBytes);
+        sOwnPads = malloc(OWN_PADS * sizeof(u32));
+        if (sOwn == NULL || sOwnPads == NULL) {
+            free(sOwn);
+            free(sOwnPads);
+            sOwn = NULL;
+            sOwnPads = NULL;
+            return;
+        }
+    }
+    memset(sOwn, 0, sSliceBytes);
+    sOwn->warp = sWarpDest;
+    sOwn->seed = tas_random_seed16();
+    sOwn->itemBytes = (u16) item_bytes();
+    u8 *p = (u8 *) (sOwn + 1);
+    for (u32 i = 0; i < ARRAY_COUNT(sItems); i++) {
+        memcpy(p, sItems[i].addr, sItems[i].size);
+        p += sItems[i].size;
+    }
+    sOwnCount = 0;
+    sOwnLogging = 1;
+}
+
+// Every pad read the controller makes (controller_entry_point.c).
+void tas_own_pad(const OSContPad *pad) {
+    if (!sOwnLogging || sShow != 0) {
+        return;
+    }
+    if (sOwnCount >= OWN_PADS) {
+        sOwnLogging = 0;   // the way back can only be the level's start now
+        return;
+    }
+    sOwnPads[sOwnCount++] = (u32) pad->button << 16 | (u32) (u8) pad->stick_x << 8 | (u8) pad->stick_y;
+}
+
+// The way back: nonzero while the log plays, the read it gives in pad.
+s32 tas_own_fast_pad(OSContPad *pad) {
+    if (sShow != 2 || sPending != NULL) {
+        return 0;
+    }
+    if (sFastNext < sFastEnd) {
+        u32 v = sOwnPads[sFastNext++];
+        pad->button = (u16) (v >> 16);
+        pad->stick_x = (s8) (v >> 8);
+        pad->stick_y = (s8) v;
+        return 1;
+    }
+    // Back where Show star was pressed: the player plays on, and the log with them.
+    struct ShowMark now;
+    show_mark(&now);
+    s32 same = memcmp(&now, &sMark, sizeof(now)) == 0;
+    printf("SHOW: back after %u reads, %s\n", (unsigned) sFastEnd,
+           same ? "exactly where the player was" : "NOT where the player was");
+    if (!same) {
+        printf("SHOW: timer %u/%u seed %04x/%04x action %08x/%08x coins %d/%d area %d/%d\n",
+               (unsigned) now.timer, (unsigned) sMark.timer, now.seed, sMark.seed,
+               (unsigned) now.action, (unsigned) sMark.action, now.coins, sMark.coins, now.area, sMark.area);
+    }
+    sShow = 0;
+    sOwnLogging = 1;
+#ifdef DC_AICAFLOW
+    sm64_afx_silence(0);
+#endif
+    return 0;
+}
+
+// Nonzero while the way back plays: the frames are not drawn (pc_main.c).
+s32 tas_show_fast(void) {
+    return sShow == 2 && sPending == NULL && sFastNext < sFastEnd;
+}
+
+// The way back's share played, in percent.
+s32 tas_show_percent(void) {
+    return sFastEnd ? (s32) (sFastNext * 100u / sFastEnd) : 100;
+}
+
+s32 tas_show_active(void) {
+    return sShow != 0;
+}
+
+// A replay or Off from the menu ends a show: Off then finds the replay's save in memory and goes
+// back to the title with the VMU's, as after any replay.
+static void show_stop(void) {
+    if (sShow == 2) {
+#ifdef DC_AICAFLOW
+        sm64_afx_silence(0);
+#endif
+    }
+    sShow = 0;
+    sShowAfter = 0;
+}
+
+// The replay's level change, or the end of what it shows: back to the player's level start.
+static void show_return_now(void) {
+    sShow = 2;
+    sPending = sOwn;
+    memcpy(&gCurrActNum, slice_item(sOwn, &gCurrActNum), sizeof(gCurrActNum));
+    D_8032C9E0 = 1;   // no act selector: the start has the act
+    sPlayCount = sPlayNext = 0;
+    sPlaying = sEnded = -1;
+    gTasSlicesDone = 0;
+    printf("SHOW: back to the player's game\n");
+}
+
+static s32 show_warp(s16 *destLevel, s16 *destArea, s16 *destWarpNode, s32 *arg) {
+    if (sShow == 2 && sPending == sOwn) {
+        // On the way back already: any warp still going off goes to the player's level too.
+    } else if (sShow != 1 || sPlayNext == 0 || sPending != NULL || *destLevel == gCurrLevelNum) {
+        return 0;
+    } else {
+        show_return_now();
+    }
+    *destLevel = sOwn->warp.levelNum;
+    *destArea = sOwn->warp.areaIdx;
+    *destWarpNode = sOwn->warp.nodeId;
+    *arg = (s32) sOwn->warp.arg;
+    return 1;
+}
+
+// init_level of the way back: the player's level start, and the log from there.
+static void show_back(void) {
+    const u8 *p = (const u8 *) (sOwn + 1);
+    for (u32 i = 0; i < ARRAY_COUNT(sItems); i++) {
+        memcpy(sItems[i].addr, p, sItems[i].size);
+        p += sItems[i].size;
+    }
+    sWarpDest = sOwn->warp;
+    tas_random_seed16_set(sOwn->seed);
+    sPending = NULL;
+    dc_tas_stop();
+    gTasSaveInMemory = sShowSaveInMemory;
+    sFastNext = 0;
+    if (sFastEnd > 0) {
+#ifdef DC_AICAFLOW
+        sm64_afx_silence(1);
+#endif
+    } else {
+        sShow = 0;   // no log to play (it ran full): the level's start it is
+        sOwnLogging = 0;
+    }
+}
+
+// update_level, once a frame: the star is got, a moment of it, then back.
+void tas_show_update(void) {
+    if (sShow != 1 || sPending != NULL || !dc_tas_playing()) {
+        return;
+    }
+    if (sShowAfter > 0) {
+        // A moment of the star, but none of a death that may follow it (the TAS leaves some
+        // levels that way).
+        if (gMarioStates[0].health < 0x100) {
+            sShowAfter = 1;
+        }
+        if (--sShowAfter == 0) {
+            if (tas_menu_level_change(&sOwn->warp)) {
+                show_return_now();
+            } else {
+                sShowAfter = 1;   // no level being played this frame: the next
+            }
+        }
+        return;
+    }
+    if (sShowStar < 7) {
+        u32 flags = save_file_get_star_flags(gCurrSaveFileNum - 1, sShowCourse == COURSE_NONE ? -1 : sShowCourse - 1);
+        if (flags >> sShowStar & 1) {
+            sShowAfter = 75;   // the grab and the start of the dance
+            printf("SHOW: the star is got\n");
+        }
+    }
+}
+
+// The row's labels: the level select's stars of the course being played, the act's selected.
+const char *const *tas_show_labels(s32 *count, s32 *selected) {
+    sShowCount = 0;
+    *selected = 0;
+    s32 course = gCurrentArea != NULL ? gCurrCourseNum : -1;
+    for (s32 i = 0; i < sLevelCount && sShowCount < (s32) ARRAY_COUNT(sShowLabels); i++) {
+        if ((s32) sLevels[i].course != course) {
+            continue;
+        }
+        if (COURSE_IS_MAIN_COURSE(course) && sLevels[i].star == gCurrActNum - 1) {
+            *selected = sShowCount;
+        }
+        sShowEntries[sShowCount] = i;
+        sShowLabels[sShowCount++] = sLevelLabels[1 + i];
+    }
+    if (sShowCount == 0) {
+        sShowLabels[0] = "-";
+    }
+    *count = sShowCount > 0 ? sShowCount : 1;
+    return sShowLabels;
+}
+
+static const char *show_unavailable(void) {
+    if (sShowCount == 0) {
+        return "Shows the TAS getting a star of the level you are in. Enter a course first.";
+    }
+    if (sShow != 0 || dc_tas_playing()) {
+        return "Not while a replay plays: TAS replay at Off first.";
+    }
+    if (sOwn == NULL) {
+        return "Not yet: it needs the level's start, the next one you enter.";
+    }
+    return NULL;
+}
+
+const char *tas_show_help(s32 value) {
+    const char *no = show_unavailable();
+    if (no != NULL) {
+        return no;
+    }
+    if (value < 0 || value >= sShowCount) {
+        value = 0;
+    }
+    u32 back = (sOwnLogging ? sOwnCount : 0) / 30;
+    // The star's text, which tas_level_help leaves in sHelp (a copy onto itself would be
+    // undefined: in the browser it came out empty).
+    tas_level_help(1 + sShowEntries[value]);
+    size_t n = strlen(sHelp);
+    char *a = strstr(sHelp, " A: play it.");
+    if (a != NULL) {
+        n = (size_t) (a - sHelp);
+    }
+    if (sOwnLogging) {
+        snprintf(sHelp + n, sizeof(sHelp) - n,
+                 "\nThe TAS gets it, then your game comes back where it is now: your %u:%02u in this "
+                 "level replay fast, picture held. A: show it.", (unsigned) (back / 60), (unsigned) (back % 60));
+    } else {
+        snprintf(sHelp + n, sizeof(sHelp) - n,
+                 "\nThe TAS gets it, then your game comes back at this level's start (too long here "
+                 "to replay). A: show it.");
+    }
+    return sHelp;
+}
+
+// A on the row: the replay starts as the menu closes.
+s32 tas_show_start(s32 value) {
+    if (show_unavailable() != NULL || value < 0 || value >= sShowCount) {
+        return 0;
+    }
+    const struct TasLevel *l = &sLevels[sShowEntries[value]];
+    s32 saveInMemory = gTasSaveInMemory;
+    menu_stop();
+    sShowSaveInMemory = saveInMemory;
+    sShowCourse = l->course;
+    sShowStar = l->star < 7 ? l->star : 7;
+    sShowAfter = 0;
+    sFastEnd = sOwnLogging ? sOwnCount : 0;
+    show_mark(&sMark);
+    sPlaylist[sPlayCount++] = sSections[l->section].slice;
+    sPlayOn = 0;
+    sShow = 1;
+    menu_play(1, sShowLabels[value]);
+    return 1;
+}
+#endif // DC_TAS_MENU
 #endif

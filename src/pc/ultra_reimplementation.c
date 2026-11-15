@@ -152,7 +152,14 @@ s32 osAiSetFrequency(u32 freq) {
     return D_8033491C / (s32) a1;
 }
 
+#ifdef DC_TAS_MENU
+// A finished game's save, for the debug menu's Save: 120 stars (dc_star_save_set). A new VMU
+// file starts blank, as a new cartridge's EEPROM did.
 #include "120_star_save.h"
+#else
+// A new VMU file starts blank, as a new cartridge's EEPROM did.
+#endif
+static u8 sBlankEeprom[512];
 
 #include <kos.h>
 
@@ -169,9 +176,22 @@ char *ico_fn = "/rd/mario.ico";
 static u8 sTasEeprom[512];
 #ifdef DC_TAS_MENU
 s32 gTasSaveInMemory;
-#define TAS_EEPROM gTasSaveInMemory
+// The debug menu's Save: 120 stars plays with that save, here too and never written to the VMU.
+// Each switch to it starts from the full save again.
+static u8 sStarEeprom[512];
+static s32 sStarSave;
+#define TAS_EEPROM (gTasSaveInMemory || sStarSave)
+#define MEM_EEPROM (gTasSaveInMemory ? sTasEeprom : sStarEeprom)
+
+void dc_star_save_set(s32 on) {
+    sStarSave = on;
+    if (on) {
+        memcpy(sStarEeprom, eeprom, sizeof(sStarEeprom));
+    }
+}
 #else
 #define TAS_EEPROM 1
+#define MEM_EEPROM sTasEeprom
 #endif
 #endif
 
@@ -203,7 +223,7 @@ s32 osEepromProbe(UNUSED OSMesgQueue *mq) {
         pkg.icon_data = icondata;
         pkg.icon_anim_speed = 0;
         pkg.data_len = 512;
-        pkg.data = eeprom;
+        pkg.data = sBlankEeprom;
         vmu_pkg_load_icon(&pkg, ico_fn);
         uint8_t *pkg_out;
         ssize_t pkg_size;
@@ -219,7 +239,7 @@ s32 osEepromProbe(UNUSED OSMesgQueue *mq) {
         fs_close(eeprom_file);
         eeprom_file = -1;
         free(pkg_out);
-        osEepromLongWrite(NULL, 0, eeprom, 512);
+        osEepromLongWrite(NULL, 0, sBlankEeprom, 512);
     } else {
         fs_close(eeprom_file);
         eeprom_file = -1;
@@ -243,7 +263,7 @@ s32 osEepromProbe(UNUSED OSMesgQueue *mq) {
 s32 osEepromLongRead(UNUSED OSMesgQueue *mq, unsigned char address, unsigned char *buffer, s32 length) {
 #ifdef DC_TAS
     if (TAS_EEPROM) {
-        memcpy(buffer, sTasEeprom + address * 8, (size_t) length);
+        memcpy(buffer, MEM_EEPROM + address * 8, (size_t) length);
         return 0;
     }
 #endif
@@ -300,7 +320,7 @@ s32 osEepromRead(OSMesgQueue* mq, u8 address, u8* buffer) {
 s32 osEepromLongWrite(UNUSED OSMesgQueue *mq, unsigned char address, unsigned char *buffer, s32 length) {
 #ifdef DC_TAS
     if (TAS_EEPROM) {
-        memcpy(sTasEeprom + address * 8, buffer, (size_t) length);
+        memcpy(MEM_EEPROM + address * 8, buffer, (size_t) length);
         return 0;
     }
 #endif

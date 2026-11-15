@@ -95,9 +95,16 @@ static void rumble_send(int strength) {
 void controller_dc_rumble_motor(int on) {
 #ifdef DC_TAS
     extern int dc_tas_playing(void);
+#ifdef DC_TAS_MENU
+    extern s32 tas_show_fast(void);
+    if (dc_tas_playing() || tas_show_fast()) {
+        on = 0;   // a replay rumbles nobody's hands, nor does Show star's way back
+    }
+#else
     if (dc_tas_playing()) {
         on = 0;   // a replay rumbles nobody's hands
     }
+#endif
 #endif
     sRumbleHistory = (uint8_t) ((sRumbleHistory << 1) | (on != 0));
     int frames = __builtin_popcount(sRumbleHistory);

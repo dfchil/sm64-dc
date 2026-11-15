@@ -619,10 +619,11 @@ s16 music_changed_through_warp(s16 arg) {
  * Set the current warp type and destination level/area/node.
  */
 void initiate_warp(s16 destLevel, s16 destArea, s16 destWarpNode, s32 arg3) {
+    s32 newLevel = 0;
 #ifdef DC_TAS
-    tas_slice_warp(&destLevel, &destArea, &destWarpNode, &arg3);
+    newLevel = tas_slice_warp(&destLevel, &destArea, &destWarpNode, &arg3);
 #endif
-    if (destWarpNode >= WARP_NODE_CREDITS_MIN) {
+    if (newLevel || destWarpNode >= WARP_NODE_CREDITS_MIN) {
         sWarpDest.type = WARP_TYPE_CHANGE_LEVEL;
     } else if (destLevel != gCurrLevelNum) {
         sWarpDest.type = WARP_TYPE_CHANGE_LEVEL;
@@ -1127,7 +1128,8 @@ static u32 sTasLevelTimer;   // gGlobalTimer at the last update_level: a level i
 // An open menu or dialog is closed as the game closes it: the pause menu, or the course complete
 // screen a replay that ended with a star leaves waiting for the pad, would otherwise go on in
 // the slice's level, where the movie never had it.
-s32 tas_menu_level_change(const struct WarpDest *dest) {
+// A level is being played: close what is open over it (pause, course complete menu, dialog).
+static s32 tas_menu_leave_level(void) {
     extern s16 gDialogID, gMenuMode;
     extern s8 gDialogBoxState, gCourseCompleteCoinsEqual;
     extern s32 gCourseDoneMenuTimer, gCourseCompleteCoins;
@@ -1145,9 +1147,34 @@ s32 tas_menu_level_change(const struct WarpDest *dest) {
     if (gDialogID != -1) {
         reset_dialog_render_state();
     }
+    // A cutscene message (Peach's letter, the ending's lines) ends with the level, as it would
+    // have by itself: its timer runs the next one's fade and length, and the letter's never resets
+    // it on the way in, so a whole run started during the letter cut the intro's letter short.
+    {
+        extern s16 gCutsceneMsgIndex, gCutsceneMsgTimer;
+        extern u16 gCutsceneMsgFade;
+        gCutsceneMsgIndex = -1;
+        gCutsceneMsgTimer = 0;
+        gCutsceneMsgFade = 0;
+    }
     if (sCurrPlayMode == PLAY_MODE_PAUSED) {
         gCameraMovementFlags &= ~CAM_MOVE_PAUSE_SCREEN;
         raise_background_noise(1);
+    }
+    // A warp under way (a death's, a star's exit) would go off after the menu's and take its place.
+    sDelayedWarpOp = WARP_OP_NONE;
+    sDelayedWarpTimer = 0;
+    return 1;
+}
+
+// A level is running (update_level ran last frame): a replay can start from it at once.
+s32 tas_menu_in_level(void) {
+    return gCurrentArea != NULL && gGlobalTimer - sTasLevelTimer <= 1;
+}
+
+s32 tas_menu_level_change(const struct WarpDest *dest) {
+    if (!tas_menu_leave_level()) {
+        return 0;
     }
     sWarpDest = *dest;
     sWarpDest.type = WARP_TYPE_CHANGE_LEVEL;
@@ -1156,6 +1183,28 @@ s32 tas_menu_level_change(const struct WarpDest *dest) {
     set_play_mode(PLAY_MODE_CHANGE_LEVEL);
     return 1;
 }
+
+// The debug menu's TAS Off, once the VMU's save is back (tas_slice.c): back to the title as Save &
+// Quit does, so the game goes on from the player's own save. Also over a replay's level change in
+// progress. Where no level runs (one loading, "The End"), at the next update_level; the end
+// screen takes it from tas_menu_title_pending, and a game started from the file select drops it.
+static s32 sTasToTitle;
+
+void tas_menu_reset_game(void) {
+    if (tas_menu_leave_level()) {
+        sTasToTitle = 0;
+        sWarpDest.type = WARP_TYPE_NOT_WARPING;
+        fade_into_special_warp(-2, 0);
+    } else {
+        sTasToTitle = 1;
+    }
+}
+
+s32 tas_menu_title_pending(void) {
+    s32 pending = sTasToTitle;
+    sTasToTitle = 0;
+    return pending;
+}
 #endif
 
 s32 update_level(void) {
@@ -1163,6 +1212,10 @@ s32 update_level(void) {
 
 #ifdef DC_TAS_MENU
     sTasLevelTimer = gGlobalTimer;
+    if (sTasToTitle) {
+        tas_menu_reset_game();
+    }
+    tas_show_update();
 #endif
     switch (sCurrPlayMode) {
         case PLAY_MODE_NORMAL:
@@ -1307,6 +1360,9 @@ s32 lvl_init_from_save_file(UNUSED s16 arg0, s32 levelNum) {
 #endif
 #ifdef DC_TAS
     levelNum = tas_slice_first_level(levelNum);
+#endif
+#ifdef DC_TAS_MENU
+    sTasToTitle = 0;   // the game starts from the file select: the title was reached
 #endif
     sWarpDest.type = WARP_TYPE_NOT_WARPING;
     sDelayedWarpOp = WARP_OP_NONE;
