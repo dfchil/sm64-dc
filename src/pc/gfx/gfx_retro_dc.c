@@ -3148,12 +3148,15 @@ void gfx_start_frame(void) {
     gfx_wapi->handle_events();
 }
 
-#if DC_ENJ_RENDER && !defined(TARGET_PC_ENDJINN)
+#if DC_ENJ_RENDER
 extern void gfx_pvr_render_frame(void (*op_renderer)(void *data), void *data);
 
 // The OP list's renderer (gfx_pvr_render_frame): the frame's display list.
 static void gfx_run_op(void *commands) {
     gfx_rapi->start_frame();
+#ifdef TARGET_PC_ENDJINN
+    interp_stats_frame();
+#endif
     nat_exec(commands);
     gfx_rapi->end_frame();
 }
@@ -3173,7 +3176,7 @@ void gfx_run(Gfx *commands) {
 #ifdef TARGET_PC_ENDJINN
     sNatFrame++;   // SM64_NAT_DBG
 #endif
-#if DC_ENJ_RENDER && !defined(TARGET_PC_ENDJINN)
+#if DC_ENJ_RENDER
     gfx_pvr_render_frame(gfx_run_op, commands);
 #else
     gfx_rapi->start_frame();

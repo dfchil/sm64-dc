@@ -43,8 +43,10 @@ void tas_random_seed16_set(u16 seed) {
 #ifdef TARGET_PC_ENDJINN
 
 // SM64_RNG_LOG=from,to: who draws each random number in movie samples from..to (stderr).
+#ifndef __EMSCRIPTEN__
 #include <dlfcn.h>
 #include <execinfo.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 static void pc_rng_log(void) {
@@ -61,13 +63,15 @@ static void pc_rng_log(void) {
     if (from < 0 || sample < from || sample > to) {
         return;
     }
+    fprintf(stderr, "RNG %d %04x", sample, gRandomSeed16);
+#ifndef __EMSCRIPTEN__ // the callers: no backtrace() in the browser
     void *bt[5];
     int n = backtrace(bt, 5);
-    fprintf(stderr, "RNG %d %04x", sample, gRandomSeed16);
     for (int i = 2; i < n; i++) {
         Dl_info info;
         fprintf(stderr, " %lx", dladdr(bt[i], &info) ? (unsigned long) ((char *) bt[i] - (char *) info.dli_fbase) : 0ul);
     }
+#endif
     fprintf(stderr, "\n");
 }
 #endif

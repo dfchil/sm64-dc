@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SM64 120-star TAS</title>
+<!-- web_endjinn.mk WEB_TAS_ONLY=1 (--shell-file): the 120-star movie from power-on, with no player.
+     The game starts on the first click (a page may not start sound before one), and Previous, Next
+     and the section list play the run on from a section (pc_endjinn_main.c web_tas_step,
+     web_tas_goto, web_tas_sections, web_tas_status). #nosound runs it without sound (no AICA at
+     all, for a slow machine; web_pre.js sets SM64_NO_SOUND) and starts at once; a hash, so the
+     Sound button's reload keeps the address and the browser's cached files. Local only: the
+     build holds the ROM's assets. The canvas is sized by CSS, as in web_shell.html. -->
+<style>
+  :root { --bar: 52px; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #ddd;
+               font: 14px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #canvas {
+    display: block; position: absolute; left: 50%; top: calc((100vh - var(--bar)) / 2);
+    transform: translate(-50%, -50%);
+    width: min(100vw, calc((100vh - var(--bar)) * 4 / 3)); height: min(calc(100vh - var(--bar)), calc(100vw * 3 / 4));
+    outline: none; pointer-events: none;
+  }
+  #bar {
+    position: fixed; left: 0; right: 0; bottom: 0; height: var(--bar); box-sizing: border-box;
+    padding: 0 16px calc(env(safe-area-inset-bottom, 0px)); display: flex; align-items: center; gap: 12px;
+    background: #111; border-top: 1px solid #222;
+  }
+  #bar button, #bar select {
+    font: inherit; color: #eee; background: #2a2a2a; border: 1px solid #3a3a3a; border-radius: 6px;
+    padding: 7px 16px; cursor: pointer;
+  }
+  #bar button { min-width: 92px; }
+  #bar button:hover:not(:disabled), #bar select:hover:not(:disabled) { background: #363636; }
+  #bar button:disabled, #bar select:disabled { color: #777; cursor: default; }
+  #section { flex: 1; min-width: 0; text-overflow: ellipsis; padding-right: 8px; }
+  #time { color: #888; font-variant-numeric: tabular-nums; }
+  #start {
+    position: fixed; inset: 0 0 var(--bar) 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, 0.85); font-size: 20px; color: #aaa; cursor: default;
+  }
+  #start.ready { color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+<div id="start">Loading…</div>
+<div id="bar">
+  <button id="prev" disabled title="The section before (or this one's start)">◀ Previous</button>
+  <button id="next" disabled title="The next section">Next ▶</button>
+  <select id="section" disabled title="Play the run on from a section"><option>Super Mario 64, 120 stars</option></select>
+  <div id="time"></div>
+  <button id="sound"></button>
+  <button id="restart" title="From power-on again">Restart</button>
+</div>
+<script>
+  var query = new URLSearchParams(window.location.search);
+  var silent = query.has('nosound') || /(^#|[#&])nosound(&|$)/.test(window.location.hash);
+  var started = false, listed = false;
+  var start = document.getElementById('start');
+  var section = document.getElementById('section');
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    noInitialRun: true,   // the game waits for the click, so the movie and its sound start together
+    print: function () { console.log(Array.prototype.join.call(arguments, ' ')); },
+    printErr: function () { console.error(Array.prototype.join.call(arguments, ' ')); },
+    setStatus: function (text) { if (!started && text) start.textContent = text; },
+    onRuntimeInitialized: function () {
+      if (silent) { begin(); return; }   // no sound, so no click is needed to start it
+      start.textContent = 'Click to start the 120-star TAS';
+      start.classList.add('ready');
+    },
+  };
+  function begin() {
+    if (started) return;
+    started = true;
+    start.remove();
+    Module.callMain([]);
+    setInterval(update, 250);
+  }
+  start.addEventListener('click', function () { if (start.classList.contains('ready')) begin(); });
+  // No keys reach the game: it reads no pad here anyway, and the page's own keys stay the page's.
+  ['keydown', 'keyup'].forEach(function (type) {
+    window.addEventListener(type, function (e) {
+      if (e.target !== section) e.stopImmediatePropagation();
+    }, true);
+  });
+  document.getElementById('prev').addEventListener('click', function () { if (started) Module._web_tas_step(-1); });
+  document.getElementById('next').addEventListener('click', function () { if (started) Module._web_tas_step(1); });
+  section.addEventListener('change', function () {
+    var k = parseInt(section.value, 10);
+    if (started && k >= 0) Module._web_tas_goto(k);
+    section.blur();
+  });
+  document.getElementById('restart').addEventListener('click', function () { location.reload(); });
+  var sound = document.getElementById('sound');
+  sound.textContent = silent ? 'Sound: off' : 'Sound: on';
+  sound.title = silent ? 'Reload with sound' : 'Reload without sound (lighter on a slow machine)';
+  sound.addEventListener('click', function () {
+    // The address changes in place (a hash, not the query), then one reload: the game starts again,
+    // with its files from the browser's cache (web_endjinn.mk --use-preload-cache).
+    var search = window.location.search.replace(/([?&])nosound(=[^&]*)?(&|$)/, '$1').replace(/[?&]$/, '');
+    history.replaceState(null, '', window.location.pathname + search + (silent ? '' : '#nosound'));
+    window.location.reload();
+  });
+  function clock(t) {
+    var h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+  }
+  // The game's names are in capitals: "BIG BOB-OMB ON THE SUMMIT" -> "Big Bob-omb on the Summit".
+  var SMALL = ['a', 'an', 'and', 'as', 'at', 'by', 'for', 'in', 'into', 'of', 'on', 'or', 'over', 'the', 'to', 'with'];
+  function titled(text) {
+    return text.split(/(:\s*|,\s*)/).map(titled_part).join('');
+  }
+  function titled_part(text) {
+    var first = true;
+    return text.replace(/[A-Za-z][A-Za-z']*/g, function (word) {
+      var lower = word.toLowerCase();
+      var out = !first && SMALL.indexOf(lower) >= 0 ? lower : lower.charAt(0).toUpperCase() + lower.slice(1);
+      first = false;
+      return out;
+    }).replace(/\s+/g, ' ').trim();
+  }
+  function list(n) {
+    var all;
+    try { all = JSON.parse(Module.UTF8ToString(Module._web_tas_sections())); } catch (e) { return; }
+    if (all.length !== n) return;
+    section.textContent = '';
+    var before = document.createElement('option');
+    before.value = '-1';
+    before.textContent = 'The start';
+    before.disabled = true;
+    section.appendChild(before);
+    all.forEach(function (s, k) {
+      var o = document.createElement('option');
+      o.value = String(k);
+      var title = s.title.replace(/^\s*\d+\s+/, '');   // the course names' numbers
+      o.textContent = (k + 1) + '. ' + s.label + ' — ' + titled(title) + '  (' + clock(s.t) + ')';
+      section.appendChild(o);
+    });
+    listed = true;
+  }
+  function update() {
+    var s;
+    try { s = JSON.parse(Module.UTF8ToString(Module._web_tas_status())); } catch (e) { return; }
+    if (!listed && s.n > 0) list(s.n);
+    document.getElementById('prev').disabled = !s.ready || s.k < 0;
+    document.getElementById('next').disabled = !s.ready || s.k + 1 >= s.n;
+    section.disabled = !listed || !s.ready;
+    // Not while the list is open: it would close under the viewer.
+    if (listed && document.activeElement !== section) section.value = String(s.k);
+    document.getElementById('time').textContent = clock(s.t);
+  }
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

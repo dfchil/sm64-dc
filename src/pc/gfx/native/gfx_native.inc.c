@@ -328,6 +328,19 @@ static inline int nat_is_static(const void *p) {
     }
     return 0;
 }
+#elif defined(TARGET_PC_ENDJINN) && defined(__EMSCRIPTEN__)
+// WebAssembly's memory is all writable. The program's data runs from __global_base: read-only and
+// initialized data first, the zeroed data (.bss, where the game builds its display lists each
+// frame) last. wasm-ld names no symbol for where .bss starts: web_endjinn.mk links twice and
+// puts it, from the first link's map, in gWebBssStart (0 = nothing counts as static: slower, never
+// wrong).
+extern char __global_base[];
+extern const unsigned long gWebBssStart;
+void gfx_native_host_writable(void) {}
+static void nat_static_init(void) {}
+static inline int nat_is_static(const void *p) {
+    return (uintptr_t) p >= (uintptr_t) __global_base && (uintptr_t) p < gWebBssStart;
+}
 #elif defined(TARGET_PC_ENDJINN)
 #include <sys/mman.h>
 extern char __executable_start[], edata[];

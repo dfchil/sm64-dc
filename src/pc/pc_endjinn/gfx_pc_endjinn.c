@@ -6,9 +6,9 @@
 // (dc_fast_t == pvr_vertex_t) and routes each primitive to OP (live), PT or TR (deferred buckets,
 // flushed at the end of the frame), exactly as on the Dreamcast. What differs:
 //   * headers come from pc-endjinn's pvr_poly_compile, which encodes list, texture, filter,
-//     depth test on/off, depth write and punch-through. It has no texture environment, blend
-//     factors, UV clamp/flip, offset colour or fog: TR always blends SRCALPHA/INVSRCALPHA,
-//     textures always modulate and repeat;
+//     texture environment, UV clamp, offset colour, depth test on/off, depth write and
+//     punch-through. It has no blend factors or fog: TR always blends SRCALPHA/INVSRCALPHA. UV
+//     flip is built into the texture here (mirrored copy) instead of the header;
 //   * depth test GREATER instead of GEQUAL (pc-endjinn's fixed compare);
 //   * no store queues, no PVR registers; pacing is a 60 Hz timer instead of the vblank.
 #include <PR/gbi.h>
@@ -20,6 +20,11 @@
 #undef bool
 #define bool uint8_t
 #include <kos.h>
+#if DC_ENJ_RENDER
+#include <enDjinn/enj_render.h>
+#include <enDjinn/enj_state.h>
+#include "pc/dc_overlay.h"
+#endif
 
 #include "pc/gfx/gfx_cc.h"
 #include "pc/gfx/gfx_rendering_api.h"
@@ -54,7 +59,7 @@ struct HostTex {
     uint32_t alloc_size;
     uint16_t w, h;   // as uploaded: padded, mirrored
     int fmt;
-    uint8_t filter, flipu, flipv, built_flipu, built_flipv;
+    uint8_t filter, flipu, flipv, built_flipu, built_flipv, clampu, clampv;
     float u_scale, v_scale;
     uint16_t *src;   // the front-end's texels, for a rebuild
     uint64_t content;   // a hash of them (SM64_PVR_HASH: textures by content, not by where they went)
@@ -69,6 +74,7 @@ static uint32_t sTexCount, sBoundTex;
 #define KIND_PT 1
 #define KIND_TR 2
 static uint8_t sDepthTest = 1, sDepthWrite = 1, sListKind = KIND_OP, sOpDirty = 1;
+static uint8_t sTexEnv = GFX_TEXENV_MODULATE;   // enum gfx_tex_env == pvr_txr_shading_mode_t
 
 typedef struct {
     pvr_poly_hdr_t hdr;
@@ -112,6 +118,9 @@ static void compile_header(pvr_poly_hdr_t *out, int kind) {
     pvr_poly_cxt_t cxt;
     if (textured) {
         pvr_poly_cxt_txr(&cxt, list, t->fmt, t->w, t->h, t->addr, t->filter ? PVR_FILTER_BILINEAR : PVR_FILTER_NEAREST);
+        cxt.txr.env = sTexEnv;
+        cxt.gen.specular = 1;   // as gfx_pvr.c: the front-end routes additive colour to oargb
+        cxt.txr.uv_clamp = (t->clampu ? PVR_UVCLAMP_U : 0) | (t->clampv ? PVR_UVCLAMP_V : 0);
     } else {
         pvr_poly_cxt_col(&cxt, list);
     }
@@ -121,7 +130,7 @@ static void compile_header(pvr_poly_hdr_t *out, int kind) {
     // and TR keep the test on: what the front-end draws there without it is the 2D overlay band
     // (z >= 1, increasing in paint order), which passes GREATER over the world (z = 1/w) anyway.
     cxt.depth.comparison = sDepthTest || kind != KIND_OP ? PVR_DEPTHCMP_GREATER : PVR_DEPTHCMP_ALWAYS;
-    cxt.depth.write = sDepthWrite;
+    cxt.depth.write = sDepthWrite ? PVR_DEPTHWRITE_ENABLE : PVR_DEPTHWRITE_DISABLE;
     pvr_poly_compile(out, &cxt);
 }
 
@@ -428,8 +437,11 @@ static void r_set_sampler_parameters(bool linear_filter, uint32_t cms, uint32_t 
     struct HostTex *t = &sTextures[sBoundTex];
     uint8_t flipu = !(cms & G_TX_CLAMP) && (cms & G_TX_MIRROR);
     uint8_t flipv = !(cmt & G_TX_CLAMP) && (cmt & G_TX_MIRROR);
-    if (t->filter != (linear_filter ? 1 : 0)) {
+    uint8_t clampu = (cms & G_TX_CLAMP) ? 1 : 0, clampv = (cmt & G_TX_CLAMP) ? 1 : 0;
+    if (t->filter != (linear_filter ? 1 : 0) || t->clampu != clampu || t->clampv != clampv) {
         t->filter = linear_filter ? 1 : 0;
+        t->clampu = clampu;
+        t->clampv = clampv;
         mark_dirty();
     }
     t->flipu = flipu;
@@ -444,7 +456,8 @@ static void r_set_depth_mask(bool on) {
 }
 static void r_set_zmode_decal(UNUSED bool on) {
 }
-static void r_set_tex_env(UNUSED uint32_t mode) {
+static void r_set_tex_env(uint32_t mode) {
+    if (sTexEnv != (uint8_t) mode) { sTexEnv = (uint8_t) mode; mark_dirty(); }
 }
 static void r_set_viewport(UNUSED int x, UNUSED int y, UNUSED int w, UNUSED int h) {
 }
@@ -491,7 +504,20 @@ static void r_draw_quad_2d(void *quad, UNUSED size_t len, UNUSED size_t num_tris
 static void r_init(void) {
     pvr_init_params_t params = { { PVR_BINSIZE_32, PVR_BINSIZE_0, PVR_BINSIZE_32, PVR_BINSIZE_0, PVR_BINSIZE_32 },
                                  512 * 1024, 0, 0, 0, 2, 0 };
+#if DC_ENJ_RENDER
+    // enDjinn starts the PVR, as gfx_pvr.c has it do on the Dreamcast: AICAflow or the host's audio
+    // has the sound, the game reads the controllers itself. The soft reset is how a host program
+    // quits (Escape): only the debug menu takes it, and closes; the game's mode ends the run.
+    enj_state_init_defaults();
+    enj_state_t *state = enj_state_get();
+    state->video.pvr_params = params;
+    state->flags.soft_reset_enabled = 1;
+    state->flags.no_snd_init = 1;
+    state->flags.no_input_init = 1;
+    if (enj_state_startup() != 0) {
+#else
     if (pvr_init(&params) != 0) {
+#endif
         fprintf(stderr, "pc-endjinn: pvr_init failed\n");
         exit(1);
     }
@@ -515,10 +541,14 @@ static void r_start_frame(void) {
         snprintf(name, sizeof(name), "%s.%d", getenv("SM64_PVR_HASH"), sHashDumpFrame);
         sHashDump = fopen(name, "w");
     }
+#if !DC_ENJ_RENDER   // DC_ENJ_RENDER: enj_render_scene has begun the scene and opened the OP list
     pvr_wait_ready();
     pvr_scene_begin();
+#endif
     pvr_set_bg_color(((c >> 11) & 31) / 31.0f, ((c >> 6) & 31) / 31.0f, ((c >> 1) & 31) / 31.0f);
+#if !DC_ENJ_RENDER
     pvr_list_begin(PVR_LIST_OP_POLY);
+#endif
     screen_2d_z = 1.0f;
     sTR.nverts = sPT.nverts = 0;
     sTR.nbatch = sPT.nbatch = 0;
@@ -531,7 +561,37 @@ static void r_start_frame(void) {
     has_done_3d = 0;
 }
 
+#if DC_ENJ_RENDER
+// enDjinn's deferred rendering, as gfx_pvr.c: the display list runs in the OP list's renderer, which
+// queues the PT and TR lists' when their buckets have something (the overlay: always, when shown).
+static void render_pt(UNUSED void *data) {
+    flush_bucket(&sPT);
+}
+
+static void render_tr(UNUSED void *data) {
+    flush_bucket(&sTR);
+#if DC_OVERLAY_CODE
+    if (DC_OVERLAY_SHOWN) {
+        dc_overlay_draw();   // last, over everything
+    }
+#endif
+}
+
+void gfx_pvr_render_frame(void (*op_renderer)(void *data), void *data) {
+    enj_render_list_add(PVR_LIST_OP_POLY, op_renderer, data);
+}
+#endif
+
 static void r_end_frame(void) {
+#if DC_ENJ_RENDER
+    if (sPT.nbatch > 0) {
+        enj_render_list_add(PVR_LIST_PT_POLY, render_pt, NULL);
+    }
+    if (sTR.nbatch > 0 || DC_OVERLAY_SHOWN) {
+        enj_render_list_add(PVR_LIST_TR_POLY, render_tr, NULL);
+    }
+    return;
+#endif
     pvr_list_finish();
     if (sPT.nbatch > 0) {
         pvr_list_begin(PVR_LIST_PT_POLY);
@@ -554,7 +614,9 @@ static void r_finish_render(void) {
         }
     }
     sHashFrame++;
+#if !DC_ENJ_RENDER   // DC_ENJ_RENDER: enj_render_scene has finished the scene
     pvr_scene_finish();
+#endif
 }
 
 struct GfxRenderingAPI gfx_pvr_api = {
@@ -623,13 +685,28 @@ static bool wm_start_frame(void) {
 }
 static void wm_swap_buffers_begin(void) {
 }
+// The Dreamcast's vblank counter and late presents (gfx_dc.c), for the overlay and the 60 fps
+// drop mode: 1/60 s periods of the clock, and frames handed over more than a tenth of one late.
+volatile uint64_t vblticker;
+unsigned int gfx_dc_vbl_late;
+
 // One presented frame per 1/60 s (the Dreamcast's vblank), whatever the display's refresh rate.
 void gfx_pc_endjinn_hold_frame(void) {
+#ifdef __EMSCRIPTEN__
+    return; // the browser paces (pc_endjinn_main.c web_frame); a wait here would block the page
+#endif
     static int sUncapped = -1;
     if (sUncapped < 0) sUncapped = getenv("SM64_UNCAPPED") != NULL && atoi(getenv("SM64_UNCAPPED")) != 0;
     if (sUncapped) return;
     const uint64_t frame = 1000000000ull / 60u;
     uint64_t t = now_ns();
+    vblticker = t / frame;
+    // Late is what a late frame is on the Dreamcast: one that cost a refresh. This clock waits for
+    // no vblank, so a frame a little past its time is shown at once and the next is still on
+    // time; only a frame past the next one's time too has taken that refresh. (A tenth of a frame
+    // here counted Vulkan's presentation jitter: DC_FRAME_MODE_60_DROP then dropped exact frames
+    // that were never late, and those steps ran at twice the speed.)
+    if (sNextPresent != 0 && t > sNextPresent + frame) gfx_dc_vbl_late++;
     if (sNextPresent == 0 || t > sNextPresent + 4 * frame) sNextPresent = t;
     while ((t = now_ns()) < sNextPresent) {
         uint64_t left = sNextPresent - t;
@@ -639,6 +716,18 @@ void gfx_pc_endjinn_hold_frame(void) {
     sNextPresent += frame;
 }
 static void wm_swap_buffers_end(void) {
+    gfx_pc_endjinn_hold_frame();
+}
+// DC_FRAME_MODE_60_DROP dropped a step's exact frame (src/pc/loop/enj_loop.inc.c): on the Dreamcast
+// the late frame took that frame's vblank; here the clock must skip its 1/60 s, or the next step
+// comes a frame early and the game runs fast.
+void gfx_pc_endjinn_skip_frame(void) {
+    if (sNextPresent != 0) {
+        sNextPresent += 1000000000ull / 60u;
+    }
+}
+// The last frame stays on screen another 1/60 s (gfx_dc.c; enDjinn presented it again).
+void gfx_dc_hold_frame(void) {
     gfx_pc_endjinn_hold_frame();
 }
 static float wm_get_time(void) {
