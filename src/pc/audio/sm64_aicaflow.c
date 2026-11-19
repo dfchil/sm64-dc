@@ -330,42 +330,14 @@ static int asset_load(Asset *a, const char *stem, u32 id) {
 }
 
 /* A STOP is queued behind any command the firmware has not taken yet, or held back while the queue
- * is full, and the instance's channels come back at once (firmware ABI 12). Another thread holding
- * AICAflow's lock refuses it with AFX_BUSY: on the host the audio thread that renders it. Such a
- * stop is sent again each tick (stop_retry) until AICAflow takes it, as it allows; a looping sound
- * would otherwise play on. */
-#define STOP_RETRIES 16
-static afx_instance_t sStopRetry[STOP_RETRIES];
-
+ * is full, and the instance's channels come back at once (firmware ABI 12). A thread holding
+ * AICAflow's lock (on the host the audio thread that renders it) makes it wait, not fail; only an
+ * upload refuses it with AFX_BUSY, and every upload here runs on this same thread. */
 static void stop_inst(afx_instance_t inst) {
     if (!inst) return;
     int result = afx_instance_stop(inst);
-    if (result == -AFX_BUSY) {
-        for (int i = 0; i < STOP_RETRIES; i++) {
-            if (sStopRetry[i] == inst) return;
-        }
-        for (int i = 0; i < STOP_RETRIES; i++) {
-            if (!sStopRetry[i]) {
-                sStopRetry[i] = inst;
-                return;
-            }
-        }
-    }
     if (result && result != -AFX_STALE_GENERATION)
         printf("AICAFLOW: stop of instance %lx refused (%d)\n", (unsigned long) inst, result);
-}
-
-static void stop_retry(void) {
-    for (int i = 0; i < STOP_RETRIES; i++) {
-        if (!sStopRetry[i]) continue;
-        int result = afx_instance_stop(sStopRetry[i]);
-        if (result == -AFX_BUSY) continue;
-        if (result && result != -AFX_STALE_GENERATION)
-            printf("AICAFLOW: stop of instance %lx refused (%d)\n", (unsigned long) sStopRetry[i], result);
-        else
-            printf("AICAFLOW: stop of instance %lx sent again\n", (unsigned long) sStopRetry[i]);
-        sStopRetry[i] = 0;
-    }
 }
 
 /* Hand an asset (and its last instance) over to be freed once the instance is gone. */
@@ -1274,7 +1246,6 @@ void sm64_afx_tick(void) {
             c->fade = c->fade > c->fadeStep ? c->fade - c->fadeStep : 0.0f;
         }
     }
-    stop_retry();
     for (int p = 0; p < MUSIC_PLAYERS; p++) music_mute_step(&sMusic[p]);
 #ifdef DC_AICAFLOW_DEBUG
     if (++sTicks % 60 == 0) {
