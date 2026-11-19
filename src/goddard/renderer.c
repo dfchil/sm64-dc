@@ -7,6 +7,7 @@
 #endif
 #include "debug_utils.h"
 #include "draw_objects.h"
+#include "gd_native.h"
 #include "dynlist_proc.h"
 #include "dynlists/dynlists.h"
 #include "gd_macros.h"
@@ -1081,6 +1082,7 @@ void gdm_init(void *blockpool, u32 size) {
     UNUSED u32 pad;
 
     add_to_stacktrace("gdm_init");
+    gd_native_release();   // the last head's native runs: its lists went with its heap
     // Align downwards?
     size = (size - 8) & ~7;
     // Align to next double word boundry?

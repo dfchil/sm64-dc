@@ -257,6 +257,20 @@ static int relink(Build *b) {
     return ok;
 }
 
+// The runs the head's lists draw, kept until Goddard starts again (gdm_init): each start builds
+// the shapes and their runs anew.
+static NatMeshRun *sKept[GD_NAT_MAX_RUNS * 4];
+static int sKeptCount;
+
+void gd_native_release(void) {
+    for (int i = 0; i < sKeptCount; i++) {
+        free(sKept[i]->vtx);
+        free(sKept[i]->tri);
+        free(sKept[i]);
+    }
+    sKeptCount = 0;
+}
+
 s32 gd_native_shape(struct ObjShape *shape, Gfx *dl, s32 ngfx) {
     if (shape->vtxGroup == NULL) return 0;
     Build *b = calloc(1, sizeof(Build));
@@ -268,6 +282,9 @@ s32 gd_native_shape(struct ObjShape *shape, Gfx *dl, s32 ngfx) {
             if ((dl[i].words.w0 >> 24) == G_NATIVE) {
                 dl[i].words.w1 = (uintptr_t) &b->runs[b->out[i].words.w1]->call;
             }
+        }
+        for (int r = 0; r < b->nruns; r++) {
+            if (sKeptCount < (int) (sizeof(sKept) / sizeof(sKept[0]))) sKept[sKeptCount++] = b->runs[r];
         }
     } else {
         for (int r = 0; r < b->nruns; r++) {

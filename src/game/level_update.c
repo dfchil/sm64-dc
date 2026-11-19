@@ -563,6 +563,10 @@ void check_instant_warp(void) {
                 gMarioState->area = gCurrentArea;
 
                 warp_camera(warp->displacement[0], warp->displacement[1], warp->displacement[2]);
+                // The step moved Mario and the camera by the warp's displacement: a frame drawn
+                // between it and the last would show them halfway there.
+                gLakituState.skipCameraInterpolationTimestamp = gGlobalTimer;
+                gMarioState->marioObj->header.gfx.skipInterpolationTimestamp = gGlobalTimer;
 
                 gMarioState->area->camera->yaw = cameraAngle;
             }
