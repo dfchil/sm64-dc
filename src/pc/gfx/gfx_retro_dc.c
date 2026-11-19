@@ -2321,6 +2321,11 @@ static void __attribute__((noinline)) gfx_sp_quad_2d(void) {
         uint8_t aut = (aa==1||aa==2||ab==1||ab==2||ac==1||ac==2||ad==1||ad==2);
         opaque_2d = !(ua || aut);
     }
+    // A FILL-cycle rectangle (the screen borders, the letterbox, a level's background colour)
+    // writes its colour whatever the blender says: opaque, in OP with its depth written, where
+    // G_RM_OPA_SURF's FORCE_BL would send two screen-wide strips to TR every frame.
+    const uint8_t fill_2d = do_ext_fill && (rdp.other_mode_h & (3U << G_MDSFT_CYCLETYPE)) == G_CYC_FILL;
+    if (fill_2d) opaque_2d = 1;
 
     // for reasons, this is always 0? why?
     uint8_t depth_test = (rsp.geometry_mode & G_ZBUFFER) == G_ZBUFFER;
@@ -2498,10 +2503,10 @@ static void __attribute__((noinline)) gfx_sp_quad_2d(void) {
         uint8_t alpha_uses_texel = (aa == 1 || aa == 2 || ab == 1 || ab == 2 ||
                                     ac == 1 || ac == 2 || ad == 1 || ad == 2);
         uint8_t alpha_compare_on = (rdp.other_mode_l & 3) != 0;
-        // 2D quads keep FORCE_BL -> TR even for a pure-source blend: the screen borders and other
-        // G_RM_OPA_SURF fills drawn before the 3D scene are far-pinned, and in the OP list the scene
-        // would cover them. (The skybox's OPA_SURF triangles go to OP in tri_state_setup.)
-        uint8_t real_blend = (rdp.other_mode_l & FORCE_BL) != 0;
+        // 2D quads keep FORCE_BL -> TR even for a pure-source blend (goddard's), FILL-cycle
+        // rectangles apart (fill_2d above). (The skybox's OPA_SURF triangles go to OP in
+        // tri_state_setup.)
+        uint8_t real_blend = !fill_2d && (rdp.other_mode_l & FORCE_BL) != 0;
         uint8_t cutout     = texture_edge || (alpha_uses_texel && alpha_compare_on);
         uint8_t kind = real_blend ? 2 : (cutout ? DC_CUTOUT_KIND : 0);
         if (kind != pvr_cur_kind) { gfx_pvr_set_blend(kind); pvr_cur_kind = kind; }
@@ -2834,6 +2839,9 @@ static void  __attribute__((noinline)) gfx_draw_rectangle(int32_t ulx, int32_t u
     // 3D scene draws over it and it shows through only the openings. Fades/effect fills come
     // AFTER 3D (has_done_3d == 1), so draw-order alone discriminates them.
     if (prev_frame_had_persp && !has_done_3d) rz = 0.00001f;
+    // An opaque fill over the scene goes to OP (gfx_sp_quad_2d): above every world 1/w, as a
+    // transition cover is, so the scene's depth-tested PT and TR stay under it.
+    else if (do_ext_fill && cycle_type == G_CYC_FILL) rz += gfx_frame_invw_max > 2.0f ? gfx_frame_invw_max : 2.0f;
 
     ul->vert.x = ulxf;
     ul->vert.y = ulyf;
