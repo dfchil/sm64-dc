@@ -56,10 +56,15 @@ def scene_name(fields, names):
     return f"{name}:{fields['area']}{' demo' if fields['demo'] == '1' else ''}"
 
 
-def is_title(fields):
+def demo_run(scenes):
+    # A demo tour has demo scenes; a TAS run has none, and every scene of it is a level played.
+    return any(s["demo"] == "1" for s in scenes)
+
+
+def is_title(fields, demos=True):
     # Between demos the game sits on the title screen (the Mario head) with the previous level's
-    # number still set: a non-demo scene of a real level.
-    return fields["demo"] == "0" and int(fields["level"]) > 1
+    # number still set: a non-demo scene of a real level. Only in a run that has demos.
+    return demos and fields["demo"] == "0" and int(fields["level"]) > 1
 
 
 def ms(us):
@@ -77,9 +82,10 @@ def level_summary(scenes, names):
     print(header + "\n  " + "-" * (len(header) - 2))
     title = {"frames": 0, "late": 0, **{c: 0 for c in CAUSES}, "render": 0, "rmax": 0, "dl": 0}
     rows = []
+    demos = demo_run(scenes)
     for s in scenes:
         by = {c: int(s.get(f"late_{c}", 0)) for c in CAUSES}
-        if is_title(s):
+        if is_title(s, demos):
             title["frames"] += int(s["frames"])
             title["late"] += int(s["late"])
             for c in CAUSES:
@@ -98,7 +104,7 @@ def level_summary(scenes, names):
     total_f = total_l = total_x = 0
     for name, frames, late, by, dl, render, rmax, vram in rows:
         excl = late - by["load"]
-        if not name.startswith("TITLE") and "demo" in name:
+        if not demos or (not name.startswith("TITLE") and "demo" in name):
             total_f += frames
             total_l += late
             total_x += excl
@@ -106,7 +112,7 @@ def level_summary(scenes, names):
               + "".join(f"{by[c]:>7}" for c in CAUSES)
               + f"{dl / 1000:>7.1f}{render / 1000:>8.1f}{rmax / 1000:>8.1f}{(vram / 1048576) if vram else 0:>8.2f}")
     if total_f:
-        print(f"  {'all demos':<24}{total_f:>7}{total_l:>6}{total_x:>10}{pct(total_f - total_x, total_f):>9}")
+        print(f"  {'all demos' if demos else 'all levels':<24}{total_f:>7}{total_l:>6}{total_x:>10}{pct(total_f - total_x, total_f):>9}")
 
 
 def skip_table(scenes, skip, names):
@@ -117,7 +123,7 @@ def skip_table(scenes, skip, names):
     print(f"  {'scene':<24}" + "".join(f"{SKIP_NAMES.get(c, c)[:13]:>14}" for c in codes))
     for s in scenes:
         per = skip.get((s["level"], s["area"], s["demo"]))
-        if not per or is_title(s):
+        if not per or is_title(s, demo_run(scenes)):
             continue
         base = int(per[0]["render"].split("/")[0]) if 0 in per else None
         cells = []

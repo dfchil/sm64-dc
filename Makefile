@@ -964,8 +964,10 @@ else
 all: $(EXE)
 endif
 
+# Only this variant's tree: $(BUILD_DIR_BASE) also holds the other variants, the console runs'
+# logs (build/hw) and the sound stages. distclean removes all of it.
 clean:
-	$(RM) -r $(BUILD_DIR_BASE)
+	$(RM) -r $(BUILD_DIR)
 
 distclean:
 	$(RM) -r $(BUILD_DIR_BASE)
@@ -1363,11 +1365,11 @@ ifeq ($(TARGET_DC)$(DC_AUDIO_RECORD),10)
 # gfx_retro_dc.c's SM_WARM code must sit on I-cache sets DC_SM_WARM_SET.. inside .sub1, or it is
 # back on whatever lines the link gives it. LTO may rename a static symbol to name.lto_priv.N.
 	@sh-elf-nm $@ | awk -v r=$$(( $(DC_HOT_DATA_RESIDUE) )) 'function hex(s,  i, n) { n = 0; for (i = 1; i <= length(s); i++) n = n * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return n } \
-	  $$3 == "__sub0_start" { s0 = hex($$1) } $$3 == "__sub2_start" { s2 = hex($$1) } $$3 ~ /^_tri_state_setup(\.lto_priv\.[0-9]+)?$$/ { ts = hex($$1) } \
+	  $$3 == "__sub0_start" { s0 = hex($$1) } $$3 == "__sub3_start" { s3 = hex($$1) } $$3 == "__sub3_end" { e3 = hex($$1) } $$3 == "__sub2_start" { s2 = hex($$1) } $$3 ~ /^_tri_state_setup(\.lto_priv\.[0-9]+)?$$/ { ts = hex($$1) } \
 	  $$3 == "__sub1_start" { s = hex($$1) } $$3 ~ /^_cc_eval_float/ { f = hex($$1) } $$3 ~ /^_(sTriStateEpoch|clip_rej|rsp)(\.lto_priv\.[0-9]+)?$$/ { h = (!h || hex($$1) < h) ? hex($$1) : h } \
 	  END { if (!s || s % 8192 || f != s + $(DC_SM_WARM_SET) * 32) { print "SM_WARM placement broken: cc_eval_float is not at .sub1 + $(DC_SM_WARM_SET) * 32"; exit 1 } \
 	        if (!s2 || ts != s2 + $(DC_SM_WARM2_SET) * 32) { print "SM_WARM2 placement broken: tri_state_setup is not at .sub2 + $(DC_SM_WARM2_SET) * 32"; exit 1 } \
-	        d = (h - s0) % 16384; if (d < r || d >= r + 8192) { printf "hot data at .sub0 + %d mod 16384, not near $(DC_HOT_DATA_RESIDUE)\n", d; exit 1 } \
+	        d = (h - s0) % 16384; if (!s3 || h < s3 + (r + 8192) % 16384 || h >= e3) { printf "hot data at .sub0 + %d mod 16384, not near $(DC_HOT_DATA_RESIDUE)\n", d; exit 1 } \
 	        printf "SM_WARM: cc_eval_float on I-cache sets $(DC_SM_WARM_SET).., tri_state_setup on $(DC_SM_WARM2_SET)..; hot data at .sub0 + 0x%x mod 16 KB\n", d }' || { rm -f $@; exit 1; }
 endif
 ifeq ($(TARGET_PSP),1)

@@ -36,7 +36,7 @@ for elf in "$@"; do
     continue
   fi
   # The build exits by itself after DC_AUTO_EXIT_SECONDS; the timeout is only a backstop.
-  gtimeout -s KILL ${HW_TIMEOUT:-900} kos-tool -f -t "$DCTOOL_HOST" -m "$out" -x "${elf:A}" > $out/console.log 2>&1 &
+  gtimeout -s KILL ${HW_TIMEOUT:-3000} kos-tool -f -t "$DCTOOL_HOST" -m "$out" -x "${elf:A}" > $out/console.log 2>&1 &
   run=$!
   if [[ -n $CAPTURE ]]; then
     # CAPTURE=1: a 640x480 still from the HDMI capture every 8 s while our program runs.
@@ -77,8 +77,8 @@ for elf in "$@"; do
     unset acap
     ffmpeg -hide_banner -loglevel error -y -i $out/audio4.wav -af "pan=stereo|c0=c0|c1=c1" $out/audio.wav < /dev/null && rm $out/audio4.wav
   fi
-  [[ -n $cap ]] && { kill -INT $cap 2>/dev/null; wait $cap 2>/dev/null || true; unset cap; }
-  [[ -n $vcap ]] && { kill -INT $vcap 2>/dev/null; wait $vcap 2>/dev/null || true; unset vcap; }
+  [[ -n $cap ]] && { kill -INT $cap 2>/dev/null || true; wait $cap 2>/dev/null || true; unset cap; }
+  [[ -n $vcap ]] && { kill -INT $vcap 2>/dev/null || true; wait $vcap 2>/dev/null || true; unset vcap; }
   echo "== $variant ($out)"
   python3 tools/dc_prof_report.py $out/console.log || echo "no DCPROF report in $out/console.log"
   if (( $# > 1 )); then sleep 20; fi  # Let other sessions have the console.
