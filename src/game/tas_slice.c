@@ -249,7 +249,7 @@ static struct SliceHeader *next_slice(void) {
     // The act now: the level script places the act's objects while it loads the level, before
     // init_level restores the rest.
     memcpy(&gCurrActNum, slice_item(s, &gCurrActNum), sizeof(gCurrActNum));
-    printf("TAS: slice level %d area %d from sample %u\n", s->warp.levelNum, s->warp.areaIdx,
+    printf("TAS: slice %d level %d area %d from sample %u\n", (int) sPlaying, s->warp.levelNum, s->warp.areaIdx,
            (unsigned) s->sample);
     return s;
 }
@@ -491,6 +491,7 @@ static const char *sMenuLabels[TAS_SECTIONS + 2];
 static s32 sSectionCount;
 static char sHelp[320];
 extern s32 gTasSaveInMemory;
+extern void dc_mem_eeprom_changed(void);   // ultra_reimplementation.c: after gTasSaveInMemory changes
 extern unsigned int dc_tas_samples(void);
 extern s32 tas_menu_level_change(const struct WarpDest *dest);   // level_update.c
 extern int dc_tas_playing(void);   // controller_entry_point.c
@@ -731,6 +732,7 @@ static void menu_stop(void) {
 static void menu_play(s32 movie, const char *what) {
     sMovie = movie;
     gTasSaveInMemory = 1;
+    dc_mem_eeprom_changed();
     printf("TAS: %s of %s armed\n", movie ? "replay" : "level", what);
     // In a level now: its warp goes to the slice's level, whose init_level restores the rest.
     struct SliceHeader *s = slice_at((u32) sPlaylist[0]);
@@ -749,6 +751,7 @@ static void menu_off(void) {
     printf("TAS: the controller plays\n");
     if (gTasSaveInMemory) {
         gTasSaveInMemory = 0;
+        dc_mem_eeprom_changed();
         save_file_load_all();
         tas_menu_reset_game();
         printf("TAS: the save is the VMU's again\n");
@@ -854,6 +857,7 @@ s32 tas_ending_wait(UNUSED s16 arg, UNUSED s32 reg) {
         sPlayOn = 1;
         sWholeRun = 1;
         gTasSaveInMemory = 1;
+        dc_mem_eeprom_changed();
         dc_tas_seek(0);
         return 1;
     }
@@ -1053,6 +1057,14 @@ static void own_capture(void) {
     }
     memset(sOwn, 0, sSliceBytes);
     sOwn->warp = sWarpDest;
+    if (sWarpDest.type == WARP_TYPE_NOT_WARPING) {
+        // A start from the file select has no warp, and sWarpDest's level is whatever came
+        // before: the level and area are the game's, as in the movie's first slice.
+        memset(&sOwn->warp, 0, sizeof(sOwn->warp));
+        sOwn->warp.type = WARP_TYPE_NOT_WARPING;
+        sOwn->warp.levelNum = (u8) gCurrLevelNum;
+        sOwn->warp.areaIdx = (u8) gPlayerSpawnInfos[0].areaIndex;
+    }
     sOwn->seed = tas_random_seed16();
     sOwn->itemBytes = (u16) item_bytes();
     u8 *p = (u8 *) (sOwn + 1);
@@ -1172,6 +1184,7 @@ static void show_back(void) {
     sPending = NULL;
     dc_tas_stop();
     gTasSaveInMemory = sShowSaveInMemory;
+    dc_mem_eeprom_changed();
     sFastNext = 0;
     if (sFastEnd > 0) {
 #ifdef DC_AICAFLOW

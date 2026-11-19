@@ -336,6 +336,7 @@ static void enj_frame_shown(UNUSED void *data) {
     if (sMenuFrame) {   // behind the debug menu: shown and paced, but none of the game's frames
         sMenuFrame = 0;
         gfx_end_frame();
+        dc_prof_alive();   // DC_PROF: the hang watchdog counts the game's frames, and none end here
         return;
     }
 #endif

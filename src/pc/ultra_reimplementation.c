@@ -183,8 +183,18 @@ static s32 sStarSave;
 #define TAS_EEPROM (gTasSaveInMemory || sStarSave)
 #define MEM_EEPROM (gTasSaveInMemory ? sTasEeprom : sStarEeprom)
 
+// The game probed for an EEPROM once, at its start (gEepromProbe), and reads and writes none if
+// that found no VMU. A save in memory is always there; the VMU's answer comes back with the VMU.
+extern s8 gEepromProbe;   // game_init.c
+void dc_mem_eeprom_changed(void) {
+    static s8 sVmuProbe = -1;
+    if (sVmuProbe < 0) sVmuProbe = gEepromProbe;
+    gEepromProbe = TAS_EEPROM ? 1 : sVmuProbe;
+}
+
 void dc_star_save_set(s32 on) {
     sStarSave = on;
+    dc_mem_eeprom_changed();
     if (on) {
         memcpy(sStarEeprom, eeprom, sizeof(sStarEeprom));
     }

@@ -178,6 +178,7 @@ static uint64_t sMark[DCP_COUNT];
 static uint64_t sFrameStart, sRunStart;
 static uint64_t sLastVbl;
 static volatile uint32_t sAudioUsTotal;   // written only by the audio thread
+static volatile uint32_t sAlive;          // frames shown outside the game (dc_prof_alive)
 static volatile uint32_t sProgress;       // frames completed, read by the hang watchdog
 static uint32_t sAudioUsSeen;
 
@@ -566,15 +567,19 @@ static void print_report(void) {
 extern char start[];   // KOS entry point, the start of .text (asm symbol _start)
 static kthread_t *sMainThread;
 
+void dc_prof_alive(void) {
+    sAlive++;
+}
+
 static void *hang_watchdog(void *arg) {
     (void) arg;
-    uint32_t last = sProgress;
+    uint32_t last = sProgress + sAlive;
     int idle = 0;
 
     for (;;) {
         thd_sleep(1000);
-        if (sProgress != last) {
-            last = sProgress;
+        if (sProgress + sAlive != last) {
+            last = sProgress + sAlive;
             idle = 0;
             continue;
         }

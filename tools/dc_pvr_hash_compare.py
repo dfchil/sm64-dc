@@ -8,7 +8,7 @@ With the two builds' ELFs, a dump's textures compare by the symbol their N64 sou
 (two builds place the game's data at different addresses); without them, textures are not compared.
 
 Each "PVRH frame hash vertices" line covers the DC_PVR_HASH_EVERY frames up to that frame. TAS
-lines in between ("TAS: slice N ...") say where in the benchmark a block is. Prints how many blocks
+lines in between ("TAS: slice N level ...") say where in the benchmark a block is. Prints how many blocks
 match, and the first blocks that differ with the slice they fall in.
 """
 import os
@@ -18,7 +18,9 @@ import sys
 
 PVRH = re.compile(r"^PVRH (\d+) ([0-9a-f]{8}) (\d+)")
 PVRF = re.compile(r"^PVRF (\d+) ([0-9a-f]{8}) ([0-9a-f]{8}) ([0-9a-f]{8}) (\d+)")   # DC_PVR_HASH_EVERY=1
-SLICE = re.compile(r"TAS: slice (\d+)")
+# A slice's start: "TAS: slice N level L area A from sample S" (older logs have no N). Its
+# "slice N ended" line comes after the next slice has started, so it places nothing.
+SLICE = re.compile(r"TAS: slice (?:(\d+) )?level (\d+) area (\d+)")
 
 
 def read(path):
@@ -27,7 +29,7 @@ def read(path):
         for line in f:
             m = SLICE.search(line)
             if m:
-                slice_ = int(m.group(1))
+                slice_ = m.group(1) if m.group(1) else f"level {m.group(2)}:{m.group(3)}"
             m = PVRH.match(line)
             if m:
                 frame = int(m.group(1))
@@ -178,7 +180,7 @@ def main():
     for f in differ[:20]:
         print(f"  frame {f} (slice {wa[f]}): {a[f][0]} {a[f][1]} verts vs {b[f][0]} {b[f][1]} verts")
     if differ:
-        slices = sorted({wa[f] for f in differ}, key=lambda s: -1 if s is None else s)
+        slices = sorted({wa[f] for f in differ}, key=lambda s: (-1, "") if s is None else (int(s), "") if s.isdigit() else (1 << 30, s))
         print("slices with differences:", ", ".join(str(s) for s in slices))
     return 1 if differ or not common else 0
 

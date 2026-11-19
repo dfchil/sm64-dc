@@ -52,6 +52,9 @@ extern unsigned int gDcProfCount[DCC_COUNT];
 extern unsigned int gDcProfSceneTag;   // DC_PROF_TRANS: added to the frame's area (area.c)
 void dc_prof_mark(int mark);
 void dc_prof_frame_end(void);
+// A frame shown that is none of the game's (the debug menu's): the hang watchdog sees it, the
+// frame counts do not.
+void dc_prof_alive(void);
 void dc_prof_request_exit(void);
 void dc_prof_audio_add(unsigned int us);
 // An asset read on the main thread (an AICAflow song or sound from /pc, ok = 0 if it is missing):
@@ -68,6 +71,7 @@ void dc_prof_list_src(int kind, unsigned int src, unsigned int px, unsigned int 
 #define DC_PROF_MARK(m) dc_prof_mark(m)
 #else
 #define DC_PROF_MARK(m) ((void) 0)
+#define dc_prof_alive() ((void) 0)
 #define dc_prof_asset_load(name, us, bytes, ok) ((void) 0)
 #define DC_PROF_COUNT(c, n) ((void) 0)
 #endif
