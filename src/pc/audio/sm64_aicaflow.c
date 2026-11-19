@@ -107,6 +107,7 @@ static Asset sSfx[SFX_ASSETS];
 static Asset sSongs[SONG_CACHE];
 static s16 sSceneLevel = -1;
 static u8 sCorePackTried;
+static u8 sCoreDropped;   /* core_drop let the core pack go: the next scene brings it back */
 static u8 sPackAbsent[128];   /* per level: it has no pack (not looked for again) */
 /* A sound channel: what update_game_sound last started on it. */
 typedef struct {
@@ -719,7 +720,7 @@ static void core_drop(void) {
     /* The bank goes once the last flow bound to it has: that waits for the stops above. */
     for (int wait = 0; wait < 50 && sCoreBankUp; wait++) {
         free_retired();
-        if (afx_bank_release(&sCoreBank) == 0) sCoreBankUp = 0;
+        if (afx_bank_release(&sCoreBank) == 0) sCoreBankUp = 0, sCoreDropped = 1;
         else thd_sleep(1);
     }
     if (sCoreBankUp) printf("AICAFLOW: core bank still referenced\n");
@@ -838,8 +839,9 @@ void sm64_afx_scene_prepare(s16 level) {
     if (sSceneLevel >= 0) scene_end();
     s16 from = sSceneLevel;
     sSceneLevel = level;
-    if (!sCorePackTried) {
+    if (!sCorePackTried || sCoreDropped) {
         sCorePackTried = 1;
+        sCoreDropped = 0;
         pack_load("scene_core", 1);
     }
     if (level < 0 || level >= (s16) sizeof(sPackAbsent) || sPackAbsent[level]) return;
@@ -932,8 +934,7 @@ static void music_apply_gain(Music *m) {
     f32 g = sMuted && (m->seq == 0x04 || m->seq == 0x18) ? m->gain * 40.0f / 127.0f : m->gain;
     u8 v = g <= 0.0f ? 0 : g >= 1.0f ? 255 : (u8) (g * 255.0f + 0.5f);
     if (m->inst && v != m->sentGain) {
-        afx_instance_gain(m->inst, v);
-        m->sentGain = v;
+        if (afx_instance_gain(m->inst, v) == 0) m->sentGain = v;
     }
 }
 
@@ -1170,27 +1171,23 @@ void sm64_afx_sfx_place(u8 channel, u32 soundBits, f32 volume, f32 pan, f32 pitc
     u8 gain = heard <= 0.0f ? 0 : heard >= 1.0f ? 255 : (u8) (heard * 255.0f + 0.5f);
     s8 offset = (s8) (pan <= 0.0f ? -15 : pan >= 1.0f ? 15 : (s32) ((pan - 0.5f) * 30.0f + (pan >= 0.5f ? 0.5f : -0.5f)));
     if (gain != c->gain) {
-        afx_instance_gain(c->inst, gain);
-        c->gain = gain;
+        if (afx_instance_gain(c->inst, gain) == 0) c->gain = gain;
     }
     if (offset != c->pan) {
         u8 values[32] = { (u8) offset };
-        afx_instance_lanes_set(c->inst, AFX_LANE_PAN, 0, 1u, values);
-        c->pan = offset;
+        if (afx_instance_lanes_set(c->inst, AFX_LANE_PAN, 0, 1u, values) == 0) c->pan = offset;
     }
     s32 bend = (s32) ((pitch - 1.0f) * 256.0f + (pitch >= 1.0f ? 0.5f : -0.5f));
     if (bend < -128) bend = -128;
     if (bend > 127) bend = 127;
     if (bend != c->pitch) {
         u8 values[32] = { (u8) bend };
-        afx_instance_lanes_set(c->inst, AFX_LANE_PITCH, 0, 1u, values);
-        c->pitch = (s8) bend;
+        if (afx_instance_lanes_set(c->inst, AFX_LANE_PITCH, 0, 1u, values) == 0) c->pitch = (s8) bend;
     }
     u8 send = (u8) (send_code(echo ? sm64_sound_reverb(soundBits, volume, c->script) : c->script) * 17);
     if (send != c->send) {
         u8 values[32] = { send };
-        afx_instance_lanes_set(c->inst, AFX_LANE_DSP_SEND, 0, 1u, values);
-        c->send = send;
+        if (afx_instance_lanes_set(c->inst, AFX_LANE_DSP_SEND, 0, 1u, values) == 0) c->send = send;
     }
 }
 

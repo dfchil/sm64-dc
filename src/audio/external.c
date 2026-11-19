@@ -1336,7 +1336,10 @@ static f32 sAfxSongVolume[2] = { 1.0f, 1.0f };
 // and lowering set them, and an instance plays at its player's volume over the volume its song
 // was recorded at (the song's seq_setvol, sBackgroundMusicDefaultVolume).
 static void afx_music_apply(u8 player) {
-    sm64_afx_music_gain(player, gSequencePlayers[player].fadeVolume / sAfxSongVolume[player]);
+    // Lakitu's song has no default volume (0 in the table: its own seq_setvol set it), so it
+    // plays as recorded.
+    f32 recorded = sAfxSongVolume[player];
+    sm64_afx_music_gain(player, recorded > 0.0f ? gSequencePlayers[player].fadeVolume / recorded : 1.0f);
     sm64_afx_music_channels(player, sAfxChannels[player], sAfxChannelScale[player]);
 }
 
