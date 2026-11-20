@@ -1,3 +1,6 @@
+#ifdef DC_SELFTEST
+#include "pc/loop/selftest.h"
+#endif
 #include <ultra64.h>
 
 #include "sm64.h"
@@ -567,6 +570,9 @@ void check_instant_warp(void) {
                 // between it and the last would show them halfway there.
                 gLakituState.skipCameraInterpolationTimestamp = gGlobalTimer;
                 gMarioState->marioObj->header.gfx.skipInterpolationTimestamp = gGlobalTimer;
+#ifdef DC_SELFTEST
+                selftest_instant_warp(warp->area, warp->displacement);
+#endif
 
                 gMarioState->area->camera->yaw = cameraAngle;
             }

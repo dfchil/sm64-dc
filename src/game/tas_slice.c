@@ -10,6 +10,9 @@
 // checks it against the N64).
 #ifdef DC_TAS
 
+#ifdef DC_SELFTEST
+#include "pc/loop/selftest.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -843,6 +846,9 @@ void tas_section_play(s32 k) {
 extern s32 tas_menu_title_pending(void);   // level_update.c
 s32 tas_ending_wait(UNUSED s16 arg, UNUSED s32 reg) {
     static u32 frames;
+#ifdef DC_SELFTEST
+    selftest_at_end();
+#endif
 #ifdef WEB_TAS_ONLY
     // The page (web_endjinn.mk WEB_TAS_ONLY) plays the run again: after 10 seconds of the end screen
     // the game goes back to the splash screen with the movie from power-on, and the whole run from

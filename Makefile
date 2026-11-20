@@ -715,6 +715,19 @@ ifeq ($(DC_TAS_MENU),1)
     PLATFORM_CFLAGS += -DDC_TAS -DDC_TAS_TRACE_EVERY=0
   endif
 endif
+# DC_SELFTEST=n (with DC_TAS_MENU=1 and DC_AICAFLOW=1): a console run that plays the game by itself
+# through the debug menu and prints SELFTEST lines for tools/dc_selftest_check.py
+# (src/pc/loop/selftest.inc.c): 1 the menu, Save: 120 stars, Show star and an instant warp (with
+# DC_PROF also the hang watchdog), 2 the ending, the core pack after the credits and the Mario
+# head's memory, 3 Lakitu's song. It finds no VMU: nothing is written to one.
+ifneq ($(DC_SELFTEST),)
+  ifneq ($(DC_TAS_MENU)$(DC_AICAFLOW),11)
+    $(error DC_SELFTEST needs DC_TAS_MENU=1 and DC_AICAFLOW=1)
+  endif
+  PLATFORM_CFLAGS += -DDC_SELFTEST=$(DC_SELFTEST)
+  # DC_PROF's exit is only a backstop: the run ends itself.
+  DC_AUTO_EXIT_SECONDS := 1800
+endif
 ifeq ($(DC_PROF),1)
   PLATFORM_CFLAGS += -DDC_PROF -DDC_AUTO_EXIT_SECONDS=$(DC_AUTO_EXIT_SECONDS) -DDC_HANG_SECONDS=$(DC_HANG_SECONDS)
   # DC_PROF_SAMPLE=1: also sample the PC at 500 Hz into /pc/sm64_samples.bin (tools/dc_prof_samples.py)

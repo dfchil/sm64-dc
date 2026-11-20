@@ -1,3 +1,6 @@
+#ifdef DC_SELFTEST
+#include "pc/loop/selftest.h"
+#endif
 #include <PR/ultratypes.h>
 #include <PR/gbi.h>
 
@@ -2845,5 +2848,10 @@ s32 lvl_init_menu_values_and_cursor_pos(UNUSED s32 arg, UNUSED s32 unused) {
  */
 s32 lvl_update_obj_and_load_file_selected(UNUSED s32 arg, UNUSED s32 unused) {
     area_update_objects();
+#ifdef DC_SELFTEST
+    if (sSelectedFileNum == 0 && selftest_pick_file()) {
+        sSelectedFileNum = 1;
+    }
+#endif
     return sSelectedFileNum;
 }

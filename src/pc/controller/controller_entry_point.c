@@ -1,3 +1,6 @@
+#ifdef DC_SELFTEST
+#include "pc/loop/selftest.h"
+#endif
 #include "macros.h"
 
 #include "lib/src/libultra_internal.h"
@@ -207,6 +210,9 @@ void osContGetReadData(OSContPad *pad) {
     for (i = 0; i < sizeof(controller_implementations) / sizeof(struct ControllerAPI *); i++) {
         controller_implementations[i]->read(pad);
     }
+#ifdef DC_SELFTEST
+    selftest_pad(pad);   // before Show star's log, so that its way back replays the test's pad
+#endif
 #ifdef DC_TAS_MENU
     tas_own_pad(pad);
 #endif

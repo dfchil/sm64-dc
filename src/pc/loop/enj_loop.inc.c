@@ -72,7 +72,14 @@ static void enj_frame_step(void) {
     }
 }
 
+#ifdef DC_SELFTEST
+static void selftest_frame(void);        // selftest.inc.c, at the end of this file
+static void selftest_menu_frame(void);
+#endif
 static void enj_frame(UNUSED void *data) {
+#ifdef DC_SELFTEST
+    selftest_frame();
+#endif
 #ifdef TARGET_PC_ENDJINN
     ENJ_HOST_FRAME_BEGIN();   // the host's keys: the debug menu on M, quitting
 #endif
@@ -127,6 +134,9 @@ static int sMenuFrame;   // this frame is the one behind the menu
 static void dbg_menu_behind(UNUSED void *data) {
     extern void controller_dc_rumble_stop(void);
     sMenuFrame = 1;
+#ifdef DC_SELFTEST
+    selftest_menu_frame();
+#endif
     controller_dc_rumble_stop();
     dc_overlay_font_ready();
     if (sStepped && gGfxSPTask != NULL) {   // else nothing has been drawn: the background colour
@@ -392,3 +402,6 @@ static void enj_loop_run(void) {
 #endif
     enj_state_run();
 }
+#ifdef DC_SELFTEST
+#include "pc/loop/selftest.inc.c"
+#endif

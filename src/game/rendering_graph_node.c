@@ -1,3 +1,6 @@
+#ifdef DC_SELFTEST
+#include "pc/loop/selftest.h"
+#endif
 #include <PR/ultratypes.h>
 #include <string.h>
 #include <PR/gbi.h>
@@ -1154,6 +1157,9 @@ static void geo_process_object(struct Object *node) {
                 vec3f_copy(posInterpolated, node->header.gfx.pos);
                 vec3s_copy(angleInterpolated, node->header.gfx.angle);
             }
+#ifdef DC_SELFTEST
+            selftest_object_drawn(node, posInterpolated);
+#endif
             vec3f_copy(node->header.gfx.prevPos, node->header.gfx.pos);
             vec3s_copy(node->header.gfx.prevAngle, node->header.gfx.angle);
             node->header.gfx.prevTimestamp = gGlobalTimer;

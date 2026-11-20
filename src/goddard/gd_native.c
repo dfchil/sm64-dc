@@ -1,3 +1,6 @@
+#ifdef DC_SELFTEST
+#include "pc/loop/selftest.h"
+#endif
 #include <PR/ultratypes.h>
 #include <PR/gbi.h>
 
@@ -268,6 +271,9 @@ void gd_native_release(void) {
         free(sKept[i]->tri);
         free(sKept[i]);
     }
+#ifdef DC_SELFTEST
+    selftest_head(sKeptCount);
+#endif
     sKeptCount = 0;
 }
 

@@ -48,12 +48,12 @@ for elf in "$@"; do
     cap=$!
   fi
   if [[ -n $CAPTURE_VIDEO ]]; then
-    # CAPTURE_VIDEO=1: the whole run as 640x480 30 fps video.mp4, to pick out short events (screen
-    # transitions) afterwards, e.g. with ffmpeg's blackframe filter.
+    # CAPTURE_VIDEO=1: the whole run as 640x480 30 fps video.mp4 (CAPTURE_FPS=60: every frame), to pick
+    # out short events (screen transitions) afterwards, e.g. with ffmpeg's blackframe filter.
     until grep -q "AICAFLOW: init\|AicaSynth_Init" $out/console.log 2>/dev/null || ! kill -0 $run 2>/dev/null; do sleep 0.2; done
     ffmpeg -hide_banner -loglevel error -f avfoundation -framerate 60 -video_size 1920x1080 \
       -pixel_format uyvy422 -i "Live Gamer Ultra 2.1-Video:none" -t ${CAPTURE_VIDEO_SECONDS:-330} \
-      -vf "fps=30,scale=640:480" -c:v h264_videotoolbox -b:v 4M $out/video.mp4 < /dev/null &
+      -vf "fps=${CAPTURE_FPS:-30},scale=640:480" -c:v h264_videotoolbox -b:v 4M $out/video.mp4 < /dev/null &
     vcap=$!
   fi
   if [[ -n $CAPTURE_AUDIO ]]; then
@@ -81,5 +81,7 @@ for elf in "$@"; do
   [[ -n $vcap ]] && { kill -INT $vcap 2>/dev/null || true; wait $vcap 2>/dev/null || true; unset vcap; }
   echo "== $variant ($out)"
   python3 tools/dc_prof_report.py $out/console.log || echo "no DCPROF report in $out/console.log"
+  # A DC_SELFTEST build: its checks (src/pc/loop/selftest.inc.c).
+  grep -q "SELFTEST t=" $out/console.log 2>/dev/null && { python3 tools/dc_selftest_check.py $out || true; }
   if (( $# > 1 )); then sleep 20; fi  # Let other sessions have the console.
 done

@@ -209,6 +209,9 @@ s32 osEepromProbe(UNUSED OSMesgQueue *mq) {
 #ifdef DC_TAS
     if (TAS_EEPROM) return 1;
 #endif
+#ifdef DC_SELFTEST
+    return 0;   // a self-test run never touches the VMU
+#endif
     maple_device_t *vmudev = maple_enum_type(0, MAPLE_FUNC_MEMCARD);
     if (!vmudev) {
         vid_border_color(255, 0, 0);

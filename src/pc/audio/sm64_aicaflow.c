@@ -19,6 +19,9 @@
  * is scaled here, through lane 0, to what get_sound_reverb would give the sound now. */
 #ifdef DC_AICAFLOW
 
+#ifdef DC_SELFTEST
+#include "pc/loop/selftest.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -929,6 +932,9 @@ int sm64_afx_init(void) {
     }
 #endif
     int result = afx_init(gAicaflowFirmware, gAicaflowFirmwareSize);
+#ifdef DC_SELFTEST
+    selftest_audio_init();
+#endif
     printf("AICAFLOW: init %d (firmware %u bytes, assets from %s)\n", result, gAicaflowFirmwareSize,
            DC_AICAFLOW_ROOT);
     sReady = result == 0;
@@ -1060,6 +1066,9 @@ int sm64_afx_play_sequence(u8 player, u8 seqId) {
         return 0;
     }
     m->seq = seq;
+#ifdef DC_SELFTEST
+    selftest_song(player, seq);
+#endif
     m->sentGain = 255;
     memset(m->sentLane, 255, sizeof(m->sentLane));
     return 1;
@@ -1076,6 +1085,9 @@ void sm64_afx_music_gain(u8 player, f32 gain) {
     last[player] = gain;
 #endif
     sMusic[player].gain = gain;
+#ifdef DC_SELFTEST
+    selftest_song_gain(player, sMusic[player].seq, gain);
+#endif
     music_apply_gain(&sMusic[player]);
 }
 
