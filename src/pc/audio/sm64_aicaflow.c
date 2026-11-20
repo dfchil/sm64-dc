@@ -382,17 +382,13 @@ static void free_retired(void) {
     level_bank_release();
 }
 
-/* Scene packs (tools/aica/sm64_scene_packs.py): the songs and sounds a level was recorded to
+/* Scene packs (tools/aica/sm64_scene_banks.py): the songs and sounds a level was recorded to
  * use, read in one go when the level loads instead of file by file when each first plays.
  * Read from /pc over dcload, every file is a round trip: a 0.5 KB sound took ~35 ms, so one
- * pack per scene. "SMPK", version, count, then per entry a 24-byte stem and the offsets and
- * sizes of its .afb and .afx in the file. */
+ * pack per scene. "SMPK", version (2 or 3), count, the offset and size of the pack's one sample
+ * bank (an AFB file), then per entry a 24-byte stem, the bank it binds (PACK_BANK_*) and the
+ * offset and size of its AFX in the file. */
 #define PACK_MAGIC 0x4B504D53u   /* "SMPK" */
-typedef struct {
-    char stem[24];
-    u32 afb_off, afb_size, afx_off, afx_size;
-} PackEntry;
-
 typedef struct {
     char stem[24];
     u32 bank, afx_off, afx_size, reserved;
@@ -411,22 +407,6 @@ static int pack_entry_load2(Asset *a, const u8 *base, const PackEntry2 *e, afx_b
     }
     a->shared = bank;
     a->holds_core = bank == &sCoreBank || e->bank == PACK_BANK_BOTH;
-    a->id = id;
-    a->resident = 1;
-    a->core = core;
-    return 0;
-}
-
-static int pack_entry_load(Asset *a, const u8 *base, const PackEntry *e, u32 id, u8 core) {
-    memset(a, 0, sizeof(*a));
-    int result = afx_bank_load_memory(&a->bank, base + e->afb_off, e->afb_size);
-    if (result) return result;
-    result = flow_upload(a, &a->bank, NULL, base + e->afx_off, e->afx_size);
-    if (result) {
-        afx_bank_release(&a->bank);
-        memset(a, 0, sizeof(*a));
-        return result;
-    }
     a->id = id;
     a->resident = 1;
     a->core = core;
@@ -600,15 +580,7 @@ static int pack_load(const char *stem, u8 core) {
     int ok = (data != NULL || read_file(path, &data, &bytes) == 0) && bytes >= 20 &&
              ((const u32 *) data)[0] == PACK_MAGIC;
     const u32 *head = data;
-    if (ok && head[1] == 1 && 12 + head[2] * sizeof(PackEntry) <= bytes) {
-        const u8 *base = data;
-        const PackEntry *e = (const PackEntry *) (base + 12);
-        for (u32 n = head[2]; n--; e++) {
-            if (e->afb_off + e->afb_size > bytes || e->afx_off + e->afx_size > bytes) break;
-            Asset *slot = pack_slot(e->stem, &id);
-            if (slot && !pack_entry_load(slot, base, e, id, core)) loaded++;
-        }
-    } else if (ok && (head[1] == 2 || head[1] == 3) && 20 + head[2] * sizeof(PackEntry2) <= bytes &&
+    if (ok && (head[1] == 2 || head[1] == 3) && 20 + head[2] * sizeof(PackEntry2) <= bytes &&
                head[3] + head[4] <= bytes) {
         /* One bank for the pack: scene_core's for the run, a level's until the scene ends. */
         const u8 *base = data;
