@@ -139,7 +139,7 @@ typedef struct NatVariant {
     uint8_t exit_tex;         // NTW_* parts of the texture state the list sets
     uint8_t lc_in;            // a lit load takes its light directions from rsp.lights_changed being set
     uint8_t sig_lights;       // the lights compared (NG_LIGHTS): bit i light i, bit 7 the count
-    uint8_t ortho;            // compiled under an orthographic projection (its depth: tri_bake_vertex)
+    uint8_t ortho;            // compiled under an orthographic projection (its depth: tri_bake_slot's)
     int8_t lc_out;            // rsp.lights_changed as the list leaves it (-1: as it was)
     NatState exit;
     float sphere[4];          // the whole list's bounds (r < 0: not culled)

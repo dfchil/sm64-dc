@@ -913,7 +913,6 @@ static void gfx_matrix_mul(shz_mat4x4_t* res, const shz_mat4x4_t* a, const shz_m
     shz_xmtrx_load_apply_store_4x4(res, b, a);
 }
 
-static int matrix_dirty = 0;
 static uint32_t sMpGen = 1;   // one per rsp.MP_matrix (nat_planes)
 
 static void  __attribute__((noinline)) gfx_sp_matrix(uint8_t parameters, const int32_t *addr) {
@@ -974,7 +973,6 @@ static void  __attribute__((noinline)) gfx_sp_matrix(uint8_t parameters, const i
         }
         rsp.lights_changed = 1;
     }
-    matrix_dirty = 1;
     sMpGen++;
     gfx_matrix_mul((shz_mat4x4_t *)rsp.MP_matrix, (const shz_mat4x4_t *)rsp.modelview_matrix_stack[rsp.modelview_matrix_stack_size - 1], (const shz_mat4x4_t *)rsp.P_matrix);
 }
@@ -986,7 +984,6 @@ static void  __attribute__((noinline)) gfx_sp_pop_matrix(uint32_t count) {
         }
     }
     if (rsp.modelview_matrix_stack_size > 0) {
-        matrix_dirty = 1;
         sMpGen++;
         gfx_matrix_mul((shz_mat4x4_t *)rsp.MP_matrix, (const shz_mat4x4_t *)rsp.modelview_matrix_stack[rsp.modelview_matrix_stack_size - 1], (const shz_mat4x4_t *)rsp.P_matrix);
     }
@@ -1743,10 +1740,6 @@ extern void pvr_submit_op_tri(const dc_fast_t *a, const dc_fast_t *b, const dc_f
 
 // Apply the current RSP/RDP state to the backend and cache what the per-vertex emit needs.
 static void __attribute__((noinline, cold)) SM_WARM2 tri_state_setup(void) {
-    if (matrix_dirty) {
-        matrix_dirty = 0;
-    }
-
     bool depth_test = (rsp.geometry_mode & G_ZBUFFER) == G_ZBUFFER;
     // Per-surface depth TEST follows the render mode's Z_CMP bit (the "ZB" in G_RM_AA_ZB_*), not
     // just the global G_ZBUFFER geometry mode (which is set almost everywhere). This mirrors how
@@ -1971,34 +1964,7 @@ static void __attribute__((noinline, cold)) SM_WARM2 tri_state_setup(void) {
     sTri.fast = !(proj_is_ortho && !depth_test) && !in_trilerp;
 }
 
-// Bake one loaded vertex into its final PVR form for the current state (z per sTri: 1/w, decal-
-// biased 1/w, ortho clip z, or far-pinned for Z-off geometry). The caller sets flags at emit.
-static inline void tri_bake_vertex(dc_fast_t *bv, const struct LoadedVertex *v) {
-    float invw = shz_invf(v->_w);
-    bv->vert.x = sm_xscale * (v->_x * invw) + sm_xbias;
-    bv->vert.y = sm_yscale * (v->_y * invw) + sm_ybias;
-    if (sTri.ortho_3d)        bv->vert.z = 1.0f - (v->_z * invw);
-    else if (sTri.depth_test) bv->vert.z = sTri.zmode_decal ? invw * PVR_DECAL_ZBIAS : invw;
-    else                      bv->vert.z = 0.00001f;
-    if (sTri.usetex) {
-        float u = (v->u - sTri.uls) * 0.03125f;
-        float vv = (v->v - sTri.ult) * 0.03125f;
-        if (sTri.linear_filter) {
-            // Linear filter adds 0.5f to the coordinates
-            u += 0.5f;
-            vv += 0.5f;
-        }
-        bv->texture.u = u * sTri.recip_tw * sTri.pvr_us;
-        bv->texture.v = vv * sTri.recip_th * sTri.pvr_vs;
-    }
-    uint32_t argb, oargb;
-    cc_eval(&sTri.cc, &v->color, &argb, &oargb);
-    // PVR hardware vertex fog reads the density from the offset-colour (oargb) ALPHA.
-    bv->color.packed = argb;
-    bv->pad0.vertindex = oargb | ((uint32_t) v->fog << 24);
-}
-
-// The screen position tri_bake_vertex gives a vertex (the same operations), taken once per load:
+// A vertex's screen position, as tri_bake_slot uses it, taken once per load:
 // out of line, once, so that .sub0 keeps a single copy.
 static void SM_HOT __attribute__((noinline)) tri_proj_take(uint8_t idx) {
     float *q = VB_PROJ[idx];

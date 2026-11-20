@@ -1613,24 +1613,12 @@ static inline void sm_rgba5551_to_rgbf(uint16_t c, float *r, float *g, float *b)
 
 static void gfx_pvr_start_frame(void) {
     float cr, cg, cb;
-#if !DC_ENJ_RENDER
-    if (pvr_mode_stale()) {
-        gfx_pvr_restart();
-    }
-    DC_PROF_MARK(DCP_WAIT_BEGIN);
-    pvr_wait_ready();
-    DC_PROF_MARK(DCP_WAIT_END);
-    pvr_scene_begin();
-#endif
     // drive the PVR background plane from the game's clear_color (set last game-loop iteration).
     sm_rgba5551_to_rgbf((uint16_t) clear_color, &cr, &cg, &cb);
     pvr_set_bg_color(cr, cg, cb);
     // OP list open + live for the whole frame (guaranteed-opaque geometry only).
     // Anything with alpha (blend or alpha-test cutout) is deferred to the TR bucket.
-    // DC_ENJ_RENDER: enj_render_scene has opened it already (gfx_pvr_render_frame).
-#if !DC_ENJ_RENDER
-    pvr_list_begin(PVR_LIST_OP_POLY);
-#endif
+    // enj_render_scene has opened it already (gfx_pvr_render_frame).
     pvr_dr_init(&sDrState);
     sCurrentList = PVR_LIST_OP_POLY;
     // 2D depth base: PVR z is 1/w, larger == nearer. The per-rect +0.0005 increment
@@ -1670,7 +1658,6 @@ static void gfx_pvr_start_frame(void) {
 #endif
 }
 
-#if DC_ENJ_RENDER
 // enDjinn's deferred rendering (enj_render.c): the frame is queued as list renderers, and
 // enj_render_scene waits for the PVR, begins the scene, opens each list that has renderers queued,
 // calls them in order and finishes the scene. The display list runs in the OP list's renderer, so
@@ -1727,12 +1714,8 @@ void gfx_pvr_render_frame(void (*op_renderer)(void *data), void *data) {
     enj_render_scene();   // DC_ENJ_LOOP: enDjinn's loop submits the scene when the game's frame returns
 #endif
 }
-#endif
 
 static void gfx_pvr_end_frame(void) {
-#if !DC_ENJ_RENDER
-    pvr_list_finish();   // close the OP list (opened once this frame)
-#endif
 #if DC_FADES
     fade_registers();
 #endif
@@ -1740,34 +1723,11 @@ static void gfx_pvr_end_frame(void) {
     prof_count_bucket(&sPunch, PVR_KIND_PT);
     prof_count_bucket(&sTR, PVR_KIND_TR);
 #endif
-#if DC_ENJ_RENDER
     if (sPunch.nbatch > 0 && !PROF_SKIP(SKIP_PT)) {
         enj_render_list_add(PVR_LIST_PT_POLY, pvr_render_pt, NULL);
     }
     if ((sTR.nbatch > 0 && !PROF_SKIP(SKIP_TR)) || DC_OVERLAY_SHOWN) {
         enj_render_list_add(PVR_LIST_TR_POLY, pvr_render_tr, NULL);
-    }
-    return;
-#endif
-
-    // Flush the deferred buckets, each into its own list opened once. PT FIRST: alpha-test
-    // cutouts are opaque pixels that write depth, so they must be down before TR composites.
-    if (sPunch.nbatch > 0 && !PROF_SKIP(SKIP_PT)) {
-        pvr_list_begin(PVR_LIST_PT_POLY);
-        pvr_dr_init(&sDrState);
-        pvr_flush_bucket(&sPunch);
-        pvr_list_finish();
-    }
-    // TR SECOND: real alpha-blend surfaces, autosorted, composited over OP + PT (depth-tested).
-    const int tr = sTR.nbatch > 0 && !PROF_SKIP(SKIP_TR);
-    if (tr || DC_OVERLAY_SHOWN) {
-        pvr_list_begin(PVR_LIST_TR_POLY);
-        pvr_dr_init(&sDrState);
-        if (tr) pvr_flush_bucket(&sTR);
-#if DC_OVERLAY_CODE
-        dc_overlay_draw();   // last, over everything
-#endif
-        pvr_list_finish();
     }
 }
 
@@ -1777,10 +1737,7 @@ int gfx_pvr_fsaa_x(void) {
 }
 
 static void gfx_pvr_finish_render(void) {
-    // Submits the scene to the GPU and flips (DC_ENJ_RENDER: enj_render_scene did).
-#if !DC_ENJ_RENDER
-    pvr_scene_finish();
-#endif
+    // enj_render_scene submits the scene and flips.
 #ifdef DC_PVR_HASH
     hash_frame_end();
 #endif
