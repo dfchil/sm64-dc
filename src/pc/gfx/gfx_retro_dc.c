@@ -238,8 +238,9 @@ static struct RSP {
 } rsp SM_HOT_DATA __attribute__((aligned(32)));
 
 // The loaded vertices the vertex loops write and gfx_sp_tri1 draws from (VB_*): the RSP's slots, or
-// in a native build a native mesh's own while it draws (nat_vb_set, native/gfx_native_mesh.inc.c),
-// whose vertices load once each instead of once per load that names them.
+// in a native build a native mesh's own while it draws (gfx_native_mesh_run_draw,
+// native/gfx_native_mesh.inc.c), whose vertices load once each instead of once per load that names
+// them.
 typedef struct {
     struct LoadedVertex *lv;
     uint8_t *clip;
@@ -249,8 +250,8 @@ typedef struct {
     uint32_t *proj_gen;
     uint8_t *lit;
 } VtxBuf;
-static SM_HOT_DATA VtxBuf sVB = { rsp.loaded_vertices, clip_rej, sVtxBakeEpoch, sVtxBaked,
-                                  sVtxProj, sVtxProjGen, sVtxLit };
+#define RSP_VTXBUF { rsp.loaded_vertices, clip_rej, sVtxBakeEpoch, sVtxBaked, sVtxProj, sVtxProjGen, sVtxLit }
+static SM_HOT_DATA VtxBuf sVB = RSP_VTXBUF;
 #define VB_LV sVB.lv
 #define VB_CLIP sVB.clip
 #define VB_BAKE_EPOCH sVB.bake_epoch

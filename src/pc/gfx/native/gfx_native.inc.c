@@ -1191,7 +1191,10 @@ static uint32_t SM_HOT __attribute__((noinline)) nat_vertex_resolve(uint8_t idx)
 }
 
 // The snapshot of the current lights (after gfx_vertex_lights_prep), + 1. Before one is reused, the
-// vertices still waiting on it are lit.
+// vertices still waiting on it are lit. Those are the RSP's slots: a native mesh's vertices never
+// outlive its run, and while one draws (sVB is its buffer) the slots are lit through the RSP's
+// buffer, not the mesh's. (Through the mesh's, a mesh vertex was lit in the slot's place, from
+// sNatLit[-1] where it had no snapshot, and the slot kept its id, now the mesh's lights.)
 static uint8_t nat_lit_snapshot(void) {
     if (sNatLit[sNatLitCur].gen == sLightGen) return (uint8_t) (sNatLitCur + 1);
     sNatLitCur = (sNatLitCur + 1) & (NAT_LIT_SNAPS - 1);
@@ -1201,9 +1204,12 @@ static uint8_t nat_lit_snapshot(void) {
     for (int k = 0; k < MAX_VERTICES / 4; k++) {
         const uint32_t x = words[k] ^ idw;
         if (((x - 0x01010101u) & ~x & 0x80808080u) == 0) continue;
+        const VtxBuf vb = sVB;
+        sVB = (VtxBuf) RSP_VTXBUF;
         for (int i = 4 * k; i < 4 * k + 4; i++) {
             if (sVtxLit[i] == id) nat_vertex_resolve((uint8_t) i);
         }
+        sVB = vb;
     }
     NatLitSnap *sn = &sNatLit[sNatLitCur];
     const int nl = rsp.current_num_lights - 1;
