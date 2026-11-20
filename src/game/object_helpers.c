@@ -1,3 +1,4 @@
+#include <math.h>
 #include <PR/ultratypes.h>
 
 #include "sm64.h"
@@ -1292,7 +1293,10 @@ static s32 cur_obj_move_xz(f32 steepSlopeNormalY, s32 careAboutEdgesAndSteepSlop
 }
 
 static void cur_obj_move_update_underwater_flags(void) {
-    f32 decelY = (f32)(shz_sqrtf(o->oVelY * o->oVelY) * (o->oDragStrength * 0.07f)); // 7.0f)) / 100.0L;
+    // The original's arithmetic (100.0L is a double on the N64): the root and the product in
+    // double, then / 100 after the cast. In float with 0.07f it was an ulp off in 418 of the
+    // 5725 calls of the 120-star TAS.
+    f32 decelY = (f32)(sqrt(o->oVelY * o->oVelY) * (o->oDragStrength * 7.0f)) / 100.0;
 
     if (o->oVelY > 0) {
         o->oVelY -= decelY;
