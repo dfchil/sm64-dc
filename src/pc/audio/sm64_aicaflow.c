@@ -25,6 +25,7 @@
 #include <kos.h>
 #include <aicaflow/host.h>
 #include <aicaflow/bank.h>
+#include <aicaflow/format.h>   /* the AFB header, which bank_stream reads */
 #include <aicaflow/codec.h>
 #include <aicaflow/song.h>
 #ifdef TARGET_PC_ENDJINN
@@ -450,8 +451,69 @@ static Asset *pack_slot(const char *stem, u32 *id) {
     return slot;
 }
 
-/* A version 2 pack read piece by piece: the header and entry table, then the bank, then each
- * flow, so SH4 RAM holds the largest piece instead of the whole pack (a course's is ~2 MB).
+/* Waits out the bank's DMA in flight (afx_sample_bank_stream_dma_poll reports that one only). */
+static int bank_dma_wait(afx_asset_t asset) {
+    for (bool complete = false; !complete;) {
+        int result = afx_sample_bank_stream_dma_poll(asset, &complete);
+        if (result && result != -AFX_BUSY) return result;
+        if (!complete) thd_pass();
+    }
+    return 0;
+}
+
+/* The AFB bank of size bytes at off in f, into AICA RAM 64 KB at a time through two buffers: the
+ * file fills one while the other's DMA runs. Main RAM never holds the whole bank, which it may
+ * not have in one piece late in a session: scene_core's 700 KB after the credits (2026-11-20,
+ * a DC_PROF build: "Out of memory", the core pack never came back and every sound of Mario's was
+ * read from its own file). The header is the one afx_bank_load_memory checks. */
+#define BANK_CHUNK 65536u
+static int bank_stream(FILE *f, u32 off, u32 size, afx_bank_t *bank) {
+    u32 h[7];   /* magic, version, id low, id high, payload offset, payload size, file size */
+    if (bank->asset || size < AFX_BANK_HEADER_BYTES || fseek(f, (long) off, SEEK_SET) ||
+        fread(h, 1, sizeof(h), f) != sizeof(h))
+        return -AFX_BAD_FORMAT;
+    if (h[0] != AFX_BANK_MAGIC || h[1] != AFX_BANK_VERSION || (!h[2] && !h[3]) || h[6] != size ||
+        h[4] < AFX_BANK_HEADER_BYTES || (h[4] & (AFX_UPLOAD_ALIGN - 1)) || !h[5] || h[5] != size - h[4])
+        return -AFX_BAD_BOUNDS;
+    u8 *buf[2] = { memalign(AFX_UPLOAD_ALIGN, BANK_CHUNK + AFX_UPLOAD_ALIGN),
+                   memalign(AFX_UPLOAD_ALIGN, BANK_CHUNK + AFX_UPLOAD_ALIGN) };
+    afx_asset_t asset = AFX_ASSET_INVALID;
+    int result = -AFX_NO_HOST_RAM, inflight = 0;
+    if (!buf[0] || !buf[1] || fseek(f, (long) (off + h[4]), SEEK_SET)) goto done;
+    while ((result = afx_sample_bank_stream_begin(h[5], &asset)) == -AFX_BUSY) thd_pass();
+    for (u32 at = 0, k = 0; !result && at < h[5]; at += BANK_CHUNK, k ^= 1) {
+        u32 n = h[5] - at < BANK_CHUNK ? h[5] - at : BANK_CHUNK;
+        if (fread(buf[k], 1, n, f) != n) {
+            result = -AFX_BAD_FORMAT;
+            break;
+        }
+        memset(buf[k] + n, 0, ((n + AFX_UPLOAD_ALIGN - 1) & ~(AFX_UPLOAD_ALIGN - 1)) - n);
+        if (inflight && (result = bank_dma_wait(asset)) != 0) break;
+        while ((result = afx_sample_bank_stream_dma_begin(asset, at, buf[k], n)) == -AFX_BUSY) thd_pass();
+        inflight = !result;
+    }
+    /* Never free a buffer, or the asset, under a DMA still running. */
+    if (inflight) {
+        int waited = bank_dma_wait(asset);
+        if (!result) result = waited;
+    }
+    if (!result)
+        while ((result = afx_sample_bank_stream_finish(asset)) == -AFX_BUSY) thd_pass();
+done:
+    if (!result) {
+        bank->asset = asset;
+        bank->id = (afx_bank_id_t) { h[2], h[3] };
+        bank->bytes = h[5];
+    } else if (asset) {
+        while (afx_asset_free(asset) == -AFX_BUSY) thd_pass();
+    }
+    free(buf[0]);
+    free(buf[1]);
+    return result;
+}
+
+/* A version 2 pack read piece by piece: the header and entry table, then the bank (streamed), then
+ * each flow, so SH4 RAM holds the largest flow instead of the whole pack (a course's is ~2 MB).
  * Returns 0 when the file is not a version 2 pack. */
 static int pack_load_v2(const char *path, const char *stem, u8 core, u32 *loaded, u32 *bytes) {
     FILE *f = fopen(path, "rb");
@@ -462,17 +524,14 @@ static int pack_load_v2(const char *path, const char *stem, u8 core, u32 *loaded
         return 0;
     }
     PackEntry2 *entries = malloc(head[2] * sizeof(PackEntry2));
-    void *piece = memalign(32, head[4]);
+    void *piece = NULL;
     afx_bank_t *own = core ? &sCoreBank : &sLevelBank;
     u8 *up = core ? &sCoreBankUp : &sLevelBankUp;
     int result = -1;
-    if (entries && piece && fread(entries, sizeof(PackEntry2), head[2], f) == head[2] &&
-        fseek(f, (long) head[3], SEEK_SET) == 0 && fread(piece, 1, head[4], f) == head[4]) {
+    if (entries && fread(entries, sizeof(PackEntry2), head[2], f) == head[2]) {
         if (!core) level_bank_release();   /* the previous level's, if its flows are gone by now */
-        result = *up ? -AFX_BUSY : afx_bank_load_memory(own, piece, head[4]);
+        result = *up ? -AFX_BUSY : bank_stream(f, head[3], head[4], own);
     }
-    free(piece);
-    piece = NULL;
     *bytes = head[4];
     if (result) {
         printf("AICAFLOW: %s: bank not loaded (%d)\n", stem, result);
