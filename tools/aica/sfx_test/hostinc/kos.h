@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 void thd_sleep(int ms);
+void thd_pass(void);
 /* KOS's memalign (macOS has none); free() releases it. */
 static inline void *sfx_test_memalign(size_t alignment, size_t size) {
     void *p = NULL;

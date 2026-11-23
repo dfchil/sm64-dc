@@ -29,6 +29,7 @@
 
 #ifdef SFX_TEST_HOST
 #include <aicaflow/host_audio.h>
+#include <sched.h>
 #include <unistd.h>
 #include "emu/aica.h"
 aica_t *afx_host_debug_chip(void);
@@ -49,6 +50,7 @@ static void dump_regs(unsigned long tick) {
     }
 }
 void thd_sleep(int ms) { usleep((useconds_t) ms * 1000u); }
+void thd_pass(void) { sched_yield(); }   /* the bank upload's waits */
 #else
 #include <kos.h>
 #endif
