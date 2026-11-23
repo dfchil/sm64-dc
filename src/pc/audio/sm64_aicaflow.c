@@ -1187,9 +1187,27 @@ void sm64_afx_sfx_stop(u8 channel) {
     sChannel[channel].inst = 0;
 }
 
+/* A sound's pan as the N64 plays it in stereo. Sound effect notes (chan_stereoheadseteffects) take
+ * gStereoPanVolume (synthesis.c): left = f(i), right = f(127 - i), i = pan * 127.5. This is the
+ * level difference for each i, rounded to DIPAN's 3 dB steps, negative to the left. That law is
+ * not equal-power: it pans hard by i = 32 and 95. Past them the N64 lets the far side up again
+ * with its phase inverted, which sounds wider still; DIPAN cannot invert a side, so the hard pan
+ * holds there. The recorder plays every sound at the listener (pan 0.5, i = 63, no step), so these
+ * are offsets from the recording. */
+static const s8 sStereoPanSteps[128] = {
+    -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15,
+    -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15, -15,
+    -15, -10,  -9,  -8,  -7,  -6,  -6,  -5,  -5,  -4,  -4,  -4,  -3,  -3,  -3,  -3,
+     -2,  -2,  -2,  -2,  -2,  -2,  -1,  -1,  -1,  -1,  -1,  -1,   0,   0,   0,   0,
+      0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   2,   2,   2,   2,   2,   2,
+      3,   3,   3,   3,   4,   4,   4,   5,   5,   6,   6,   7,   8,   9,  10,  15,
+     15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,
+     15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,  15,
+};
+
 /* The volume, pan and pitch update_game_sound gives the channel, sent when they change: the
  * instance's gain, and the pan and pitch of lane 0 (sounds are built with a lane map holding every
- * channel in lane 0; AICA pan steps are about 3 dB, 15 per side; a lane's pitch multiplies by
+ * channel in lane 0; the pan as sStereoPanSteps; a lane's pitch multiplies by
  * 1 + value / 256). The reverb send follows the volume: the
  * lane scales the flows' full send (IMXL 15) to code c with c * 17 (the firmware's rounded
  * product / 255). The menu bank has the script's send alone, and plays on under the pause menu. */
@@ -1212,7 +1230,7 @@ void sm64_afx_sfx_place(u8 channel, u32 soundBits, f32 volume, f32 pan, f32 pitc
     if (!c->inst) return;
     f32 heard = sMuted && channel != MENU_BANK ? 0.0f : volume * c->fade;
     u8 gain = heard <= 0.0f ? 0 : heard >= 1.0f ? 255 : (u8) (heard * 255.0f + 0.5f);
-    s8 offset = (s8) (pan <= 0.0f ? -15 : pan >= 1.0f ? 15 : (s32) ((pan - 0.5f) * 30.0f + (pan >= 0.5f ? 0.5f : -0.5f)));
+    s8 offset = sStereoPanSteps[(s32) (pan * 127.5f) & 127];   /* note_set_vel_pan_reverb's index */
     if (gain != c->gain) {
         if (afx_instance_gain(c->inst, gain) == 0) c->gain = gain;
     }
