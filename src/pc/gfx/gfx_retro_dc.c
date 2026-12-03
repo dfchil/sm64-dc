@@ -936,7 +936,7 @@ static void  __attribute__((noinline)) gfx_sp_matrix(uint8_t parameters, const i
     
     if (parameters & G_MTX_PROJECTION) {
         if (parameters & G_MTX_LOAD) {
-            shz_xmtrx_store_4x4((shz_mat4x4_t *)rsp.P_matrix);
+            shz_xmtrx_store_aligned32_4x4((shz_mat4x4_t *)rsp.P_matrix);
         } else {
             gfx_matrix_mul((shz_mat4x4_t *)rsp.P_matrix, (const shz_mat4x4_t *)matrix, (const shz_mat4x4_t *)rsp.P_matrix);
         }
@@ -967,7 +967,7 @@ static void  __attribute__((noinline)) gfx_sp_matrix(uint8_t parameters, const i
         }
 
         if (parameters & G_MTX_LOAD) {
-            shz_xmtrx_store_4x4((shz_mat4x4_t *)rsp.modelview_matrix_stack[rsp.modelview_matrix_stack_size - 1]);
+            shz_xmtrx_store_aligned32_4x4((shz_mat4x4_t *)rsp.modelview_matrix_stack[rsp.modelview_matrix_stack_size - 1]);
         } else {
             gfx_matrix_mul((shz_mat4x4_t *)rsp.modelview_matrix_stack[rsp.modelview_matrix_stack_size - 1], (const shz_mat4x4_t *)matrix, (const shz_mat4x4_t *)rsp.modelview_matrix_stack[rsp.modelview_matrix_stack_size - 1]);
         }
