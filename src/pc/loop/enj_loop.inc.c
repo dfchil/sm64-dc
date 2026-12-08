@@ -368,6 +368,18 @@ static void enj_frame_shown(UNUSED void *data) {
     dc_prof_frame_end();
 #endif
     gSysFrameCount++;
+#if defined(DC_EXIT_SECONDS) && !defined(TARGET_PC_ENDJINN)
+    // A test build (tools/dc_visual_run.zsh): back to dcload DC_EXIT_SECONDS after the first frame.
+    static uint64_t sExitAt;
+    const uint64_t now = timer_us_gettime64();
+    if (sExitAt == 0) {
+        sExitAt = now + (uint64_t) DC_EXIT_SECONDS * 1000000;
+    } else if (now >= sExitAt) {
+        printf("DCEXIT after %u s\n", (unsigned) DC_EXIT_SECONDS);
+        dc_prof_stop_audio_if_any();
+        arch_exit();
+    }
+#endif
 }
 
 static void enj_loop_run(void) {

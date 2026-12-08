@@ -728,6 +728,11 @@ ifneq ($(DC_SELFTEST),)
   # DC_PROF's exit is only a backstop: the run ends itself.
   DC_AUTO_EXIT_SECONDS := 1800
 endif
+# DC_EXIT_SECONDS=n (a test build without DC_PROF): back to dcload n seconds after the first frame,
+# so a run ends by itself on the shared console (tools/dc_visual_run.zsh).
+ifneq ($(DC_EXIT_SECONDS),)
+  PLATFORM_CFLAGS += -DDC_EXIT_SECONDS=$(DC_EXIT_SECONDS)
+endif
 ifeq ($(DC_PROF),1)
   PLATFORM_CFLAGS += -DDC_PROF -DDC_AUTO_EXIT_SECONDS=$(DC_AUTO_EXIT_SECONDS) -DDC_HANG_SECONDS=$(DC_HANG_SECONDS)
   # DC_PROF_SAMPLE=1: also sample the PC at 500 Hz into /pc/sm64_samples.bin (tools/dc_prof_samples.py)

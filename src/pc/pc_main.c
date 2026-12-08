@@ -158,7 +158,7 @@ void vblfunc(uint32_t c, void *d) {
 //432
 s16 audio_buffer[2][SAMPLES_HIGH * 2 * 2 * 3] __attribute__((aligned(64)));
 
-#if defined(DC_PROF) || defined(DC_AUDIO_RECORD)
+#if defined(DC_PROF) || defined(DC_AUDIO_RECORD) || defined(DC_EXIT_SECONDS)
 // Set before the profile build exits: KOS shuts the sound driver down in arch_exit, and an
 // audio thread still queueing AICA commands then crashes in snd_sh4_to_aica.
 static volatile int sAudioThreadStop = 0;
@@ -181,7 +181,7 @@ void *AudioSynthesisThread(UNUSED void *arg) {
             genwait_wait((void*)&vblticker, NULL, 0/* 3 */, NULL);
 #endif
         last_vbltick = vblticker;
-#if defined(DC_PROF) || defined(DC_AUDIO_RECORD)
+#if defined(DC_PROF) || defined(DC_AUDIO_RECORD) || defined(DC_EXIT_SECONDS)
         if (sAudioThreadStop) {
             return NULL;
         }
