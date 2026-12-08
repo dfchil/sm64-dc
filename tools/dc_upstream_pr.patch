@@ -1,5 +1,5 @@
 diff --git a/Makefile b/Makefile
-index c9c6e700..816d57e0 100644
+index d3f92718..3149f24c 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -29,22 +29,6 @@ TARGET_PSP ?= 0
@@ -281,7 +281,7 @@ index c9c6e700..816d57e0 100644
    # native renderer's hot code (2026-11-04).
    DC_SM_WARM_SET ?= 232
    # tri_state_setup in .sub2 at I-cache set DC_SM_WARM2_SET (gfx_retro_dc.c SM_WARM2). It is ~4.1 KB
-@@ -829,38 +608,22 @@ endif
+@@ -829,48 +608,22 @@ endif
    # 0x2000..0x3fff minus the block's ~5.3 KB. 0x22c0 is the offset in the build whose title-screen
    # D-cache stalls were lowest (5.9% of display-list cycles). .bss starts on a 16 KB boundary.
    DC_HOT_DATA_RESIDUE ?= 0x22c0
@@ -318,8 +318,18 @@ index c9c6e700..816d57e0 100644
 -    # the scene packs' AICA RAM budget (tools/aica/sm64_scene_banks.py --reverb-kb).
 -    DC_AICAFLOW_REVERB ?= 1
 -    PLATFORM_CFLAGS += -DDC_AICAFLOW_REVERB=$(DC_AICAFLOW_REVERB)
+-    # DC_SPLASH=1: AICAflow's splash screen (driver/splash) before the game's first frame. Off by
+-    # default in builds that run by themselves: profile, self-test and recording builds.
+-    ifeq ($(filter 1,$(DC_PROF) $(DC_AUDIO_RECORD))$(DC_SELFTEST),)
+-      DC_SPLASH ?= 1
+-    else
+-      DC_SPLASH ?= 0
+-    endif
+-    ifeq ($(DC_SPLASH),1)
+-      PLATFORM_CFLAGS += -DDC_SPLASH=1 -I$(AICAFLOW_DIR)/driver/splash/include
+-    endif
 +  PLATFORM_CFLAGS += -DDC_AICAFLOW -I$(AICAFLOW_DIR)/driver/include -I$(AICAFLOW_DIR)/driver/format/include \
-+    -I$(AICAFLOW_DIR)/driver/sh4/include
++    -I$(AICAFLOW_DIR)/driver/sh4/include -I$(AICAFLOW_DIR)/driver/splash/include
 +  # The songs and sounds (build/us_dc/afx_stage/afx, tools/aica/sm64_audio_assets.sh) are read from
 +  # the disc's /afx, or with FOR_DCLOAD=1 through dcload from this machine's build folder.
 +  ifeq ($(FOR_DCLOAD),1)
@@ -333,7 +343,7 @@ index c9c6e700..816d57e0 100644
  endif
  ifeq ($(TARGET_WEB),1)
    PLATFORM_CFLAGS  := -DTARGET_WEB
-@@ -960,14 +723,14 @@ all: $(ROM)
+@@ -970,14 +723,14 @@ all: $(ROM)
  ifeq ($(COMPARE),1)
  	@$(SHA1SUM) -c $(TARGET).sha1 || (echo 'The build succeeded, but did not match the official ROM. This is expected if you are making changes to the game.\nTo silence this message, use "make COMPARE=0"'. && false)
  endif
@@ -351,15 +361,27 @@ index c9c6e700..816d57e0 100644
  
  distclean:
  	$(RM) -r $(BUILD_DIR_BASE)
-@@ -1130,7 +893,6 @@ $(SOUND_BIN_DIR)/sound_data.tbl.inc.c: $(SOUND_BIN_DIR)/sound_data.tbl
+@@ -1140,17 +893,15 @@ $(SOUND_BIN_DIR)/sound_data.tbl.inc.c: $(SOUND_BIN_DIR)/sound_data.tbl
  # built sound_data banks (timestamp-gated; only re-runs when the banks change).
  # scipy-optional -- a clean checkout builds with stock python3.
  AICA_TOOLS := $(filter-out tools/aica/compare_encoders.py tools/aica/adpcm_quality.py,$(wildcard tools/aica/*.py)) tools/aica/ya2beam.c
 -ifeq ($(DC_AICAFLOW),1)
  # The AICAflow host library, rebuilt when its sources change, and its ARM7 firmware as a C array.
  AICAFLOW_LIB := $(AICAFLOW_DIR)/driver/sh4/libaicaflow_host.a
+-ifeq ($(DC_SPLASH),1)
+-# The splash library goes before the host library it calls.
++# AICAflow's splash screen, at start-up (src/pc/audio/sm64_aicaflow.c). It goes before the host
++# library it calls.
+ AICAFLOW_SPLASH_LIB := $(AICAFLOW_DIR)/driver/splash/libaicaflow_splash.a
+ SOUND_OBJ_FILES += $(AICAFLOW_SPLASH_LIB)
+ $(AICAFLOW_SPLASH_LIB): $(wildcard $(AICAFLOW_DIR)/driver/splash/src/*.[ch] $(AICAFLOW_DIR)/driver/splash/generated/* \
+                           $(AICAFLOW_DIR)/driver/splash/include/aicaflow/*.h)
+ 	$(MAKE) -C $(AICAFLOW_DIR)/driver/splash
+-endif
  SOUND_OBJ_FILES += $(BUILD_DIR)/aicaflow_firmware.o $(AICAFLOW_LIB)
-@@ -1146,28 +908,11 @@ $(BUILD_DIR)/aicaflow_firmware.o: $(BUILD_DIR)/aicaflow_firmware.c
+ $(AICAFLOW_LIB): $(wildcard $(AICAFLOW_DIR)/driver/sh4/src/*.c $(AICAFLOW_DIR)/driver/sh4/include/aicaflow/*.h \
+                    $(AICAFLOW_DIR)/driver/include/aicaflow/*.h $(AICAFLOW_DIR)/driver/format/src/*.c \
+@@ -1164,28 +915,11 @@ $(BUILD_DIR)/aicaflow_firmware.o: $(BUILD_DIR)/aicaflow_firmware.c
  $(BUILD_DIR)/sm64_sfx_reverb.h: sound/sequences/00_sound_player.s tools/aica/sm64_sfx_reverb.py
  	$(PYTHON) tools/aica/sm64_sfx_reverb.py $< > $@
  $(BUILD_DIR)/src/pc/audio/sm64_aicaflow.o: $(BUILD_DIR)/sm64_sfx_reverb.h
@@ -392,7 +414,7 @@ index c9c6e700..816d57e0 100644
  ENDJINN_O_FILES := $(addprefix $(BUILD_DIR)/endjinn/,$(ENDJINN_SRCS:.c=.o))
  SOUND_OBJ_FILES += $(ENDJINN_O_FILES)
  # The overlay loads the quick font itself (dc_overlay.c, for the debug menu too), so enDjinn's
-@@ -1176,8 +921,7 @@ ENJ_QFONT_DEFINE := -DENJ_INJECT_QFONT=1
+@@ -1194,8 +928,7 @@ ENJ_QFONT_DEFINE := -DENJ_INJECT_QFONT=1
  $(BUILD_DIR)/endjinn/enj_state.o: ENJ_QFONT_DEFINE :=
  $(BUILD_DIR)/endjinn/%.o: $(ENDJINN_DIR)/code/%.c
  	@mkdir -p $(dir $@)
@@ -402,7 +424,7 @@ index c9c6e700..816d57e0 100644
  
  $(SOUND_BIN_DIR)/aica_pool.c: $(SOUND_BIN_DIR)/sound_data.tbl $(SOUND_BIN_DIR)/sound_data.ctl $(AICA_TOOLS)
  	PYTHONPATH=tools/aica $(PYTHON) tools/aica/sm64_emit.py \
-@@ -1332,24 +1076,16 @@ $(BUILD_DIR)/src/pc/mixer.o: CFLAGS += -O3
+@@ -1350,24 +1083,16 @@ $(BUILD_DIR)/src/pc/mixer.o: CFLAGS += -O3
  $(BUILD_DIR)/src/pc/gfx/gfx_retro_dc.o: CFLAGS += -O3
  $(BUILD_DIR)/src/pc/gfx/gfx_pvr.o: CFLAGS += -O3
  # sh-elf GCC 15.2 hits an internal compiler error (reload, gen_reg_rtx) in
@@ -435,7 +457,7 @@ index c9c6e700..816d57e0 100644
  
  ifeq ($(TARGET_DC),1)
  # Unused for now, might be later
-@@ -1360,8 +1096,7 @@ else
+@@ -1378,8 +1103,7 @@ else
  endif
  	@echo "Linking $@"
  	@$(LD) -L $(BUILD_DIR) -o $@ $(O_FILES) $(SOUND_OBJ_FILES) $(ULTRA_O_FILES) $(GODDARD_O_FILES) $(LDFLAGS) -flto
@@ -445,7 +467,7 @@ index c9c6e700..816d57e0 100644
  # gfx_retro_dc.c's SM_WARM code must sit on I-cache sets DC_SM_WARM_SET.. inside .sub1, or it is
  # back on whatever lines the link gives it. LTO may rename a static symbol to name.lto_priv.N.
  	@sh-elf-nm $@ | awk -v r=$$(( $(DC_HOT_DATA_RESIDUE) )) 'function hex(s,  i, n) { n = 0; for (i = 1; i <= length(s); i++) n = n * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return n } \
-@@ -1391,7 +1126,6 @@ $(BUILD_DIR)/sm_warm.ld: Makefile
+@@ -1409,7 +1133,6 @@ $(BUILD_DIR)/sm_warm.ld: Makefile
  	@printf '/* SM_WARM code (gfx_retro_dc.c) on I-cache sets $(DC_SM_WARM_SET).. */\n.sub1 : {\n  . = MAX(., %d); *(.sub1.sm64_warm)\n}\n' $$(( $(DC_SM_WARM_SET) * 32 )) > $@
  	@printf '/* SM_WARM2 code on I-cache sets $(DC_SM_WARM2_SET).. */\n.sub2 : {\n  . = MAX(., %d); *(.sub2.sm64_warm)\n}\n' $$(( $(DC_SM_WARM2_SET) * 32 )) >> $@
  	@printf '/* The hot data at .sub0 + $(DC_HOT_DATA_RESIDUE) mod 16 KB, .bss from a 16 KB boundary (O-cache sets). */\n.sub3 : {\n  . = MAX(., %d); *(.data.sm64_hot)\n}\n.bss : {\n  . = ALIGN(0x4000);\n}\n' $$(( ($(DC_HOT_DATA_RESIDUE) + 0x2000) & 0x3fff )) >> $@
@@ -453,7 +475,7 @@ index c9c6e700..816d57e0 100644
  
  elf: $(EXE)
  	sh-elf-objcopy -R .stack -O binary $< $<.bin
-@@ -1399,12 +1133,26 @@ elf: $(EXE)
+@@ -1417,12 +1140,26 @@ elf: $(EXE)
  scramble: elf
  	$(KOS_BASE)/utils/scramble/scramble $(EXE).bin $(BUILD_DIR)/1ST_READ.bin
  
@@ -485,10 +507,10 @@ index c9c6e700..816d57e0 100644
  .PHONY: scramble
  .PHONY: elf
 diff --git a/README.md b/README.md
-index fa220860..8d98e589 100644
+index fa220860..6f720212 100644
 --- a/README.md
 +++ b/README.md
-@@ -16,6 +16,52 @@ This is an update to the original 2020 mrneo240 Dreamcast port of Super Mario 64
+@@ -16,6 +16,53 @@ This is an update to the original 2020 mrneo240 Dreamcast port of Super Mario 64
  This repo does not include all assets necessary for compiling the game.
  A prior copy of the game is required to extract the assets. Specifically you will need to provide the US version.
  
@@ -508,7 +530,8 @@ index fa220860..8d98e589 100644
 +  [AICAflow](https://github.com/dfchil/AICAflow), with no sequencer running on the SH4. The
 +  songs and sounds are recorded from the game's original audio driver on the build machine and
 +  converted with [AICAforge](https://github.com/dfchil/AICAforge) when you build. They are packed
-+  per scene and loaded with the level, and the N64's reverb runs on the AICA's DSP.
++  per scene and loaded with the level, and the N64's reverb runs on the AICA's DSP. The game
++  starts with AICAflow's splash screen (START or A skips it).
 +- **Rumble.** A Puru Puru pack in the controller rumbles where the Shindou version of the game
 +  rumbles its Rumble Pak: landings, hits, fall damage, pipes, Whomp's and Bowser's steps and
 +  more. Only those calls are taken from that version; its gameplay changes are not. A TAS replay
@@ -541,7 +564,7 @@ index fa220860..8d98e589 100644
  ## Building for Sega Dreamcast
  # Just use the CDI builder found here: https://colab.research.google.com/drive/1TZtuI3QbSiIr6uFsgaGUr-7At5fwLdN5
  
-@@ -23,12 +69,21 @@ Nobody follows directions anyway. If you want to build it the real way, I'll lea
+@@ -23,12 +70,21 @@ Nobody follows directions anyway. If you want to build it the real way, I'll lea
  
  **Fixed textures live in the psp/textures/ folder. copy these into textures/, overwrite the extracted ones, and rebuild**
  
@@ -862,7 +885,7 @@ index 88b3a5e2..21aacf83 100644
              play_sound(SOUND_MARIO_HELLO, gDefaultSoundArgs);
          } else {
 diff --git a/src/pc/audio/sm64_aicaflow.c b/src/pc/audio/sm64_aicaflow.c
-index a2fce56d..c92a946d 100644
+index a5289079..70fd0877 100644
 --- a/src/pc/audio/sm64_aicaflow.c
 +++ b/src/pc/audio/sm64_aicaflow.c
 @@ -1,11 +1,11 @@
@@ -880,7 +903,7 @@ index a2fce56d..c92a946d 100644
   * (AFX LOOP); a sound ends by itself.
   *
   * Assets are read from DC_AICAFLOW_ROOT when first needed: seqXX.afb/.afx for
-@@ -113,14 +113,12 @@ typedef struct {
+@@ -114,14 +114,12 @@ typedef struct {
  static SfxChannel sChannel[SFX_CHANNELS];
  static u8 sMuted;
  static struct { Asset asset; afx_instance_t inst; } sRetiring[RETIRING];
@@ -895,7 +918,7 @@ index a2fce56d..c92a946d 100644
  /* The running level's pack, whole, in main RAM (pack_load); NULL if it did not fit there. */
  static u8 *sLevelPack;
  static u32 sLevelPackBytes;
-@@ -265,8 +263,7 @@ static int asset_load_files(Asset *a, const char *stem, u32 id, u32 *bytes) {
+@@ -266,8 +264,7 @@ static int asset_load_files(Asset *a, const char *stem, u32 id, u32 *bytes) {
      return 0;
  }
  
@@ -905,7 +928,7 @@ index a2fce56d..c92a946d 100644
  static int asset_load(Asset *a, const char *stem, u32 id) {
      u32 bytes = 0;
      int result = asset_load_files(a, stem, id, &bytes);
-@@ -885,7 +882,7 @@ void sm64_afx_reverb(u16 windowSize, u16 gain) {
+@@ -869,7 +866,7 @@ void sm64_afx_reverb(u16 windowSize, u16 gain) {
      sReverbFeedback = feedback;
  }
  
@@ -914,7 +937,7 @@ index a2fce56d..c92a946d 100644
  
  void sm64_afx_reverb_returns(void) {
      if (sReady) afx_dsp_scene_returns(gDcReverbOn != 0);   /* no program yet: the next one applies it */
-@@ -1068,8 +1065,7 @@ void sm64_afx_sfx_start(u8 channel, u32 soundBits) {
+@@ -1052,8 +1049,7 @@ void sm64_afx_sfx_start(u8 channel, u32 soundBits) {
  }
  
  int sm64_afx_sfx_active(u8 channel) {
@@ -1124,7 +1147,7 @@ index 269288fb..e89c2d4c 100644
   * Dreamcast it is not drawn: the PVR's fog mixes its colour into every polygon drawn before it
   * instead (gfx_pvr.c), which costs no fill. The master display list starts with two G_NOOPs
 diff --git a/src/pc/gfx/gfx_pvr.c b/src/pc/gfx/gfx_pvr.c
-index 7dd780f2..8d6fa871 100644
+index c3f3bbd1..6520de12 100644
 --- a/src/pc/gfx/gfx_pvr.c
 +++ b/src/pc/gfx/gfx_pvr.c
 @@ -38,29 +38,27 @@ extern int has_done_3d;
@@ -1180,7 +1203,7 @@ index 7dd780f2..8d6fa871 100644
  // ---------------------------------------------------------------------------
  // Shader bookkeeping — The front-end treats ShaderProgram opaquely
  // (only via shader_get_info), so this layout is
-@@ -586,7 +575,7 @@ static pvr_init_params_t sPvrParams = {
+@@ -593,7 +582,7 @@ static pvr_init_params_t sPvrParams = {
      { PVR_BINSIZE_32, PVR_BINSIZE_0, PVR_BINSIZE_32, PVR_BINSIZE_0, PVR_BINSIZE_32 },
      512 * 1024,
      1,  // dma
@@ -1189,7 +1212,7 @@ index 7dd780f2..8d6fa871 100644
      0,  // autosort_disabled (0 = autosort; presort measured no faster with FSAA, 2026-10-24)
      2,  // overflow buffers
      0,  // vbuf_doublebuf_disabled (0 = double-buffering on)
-@@ -878,7 +867,6 @@ static inline void pvr_emit_op_header(void) {
+@@ -885,7 +874,6 @@ static inline void pvr_emit_op_header(void) {
  // same-state run streams headerless after the first. External — no wrapper needed. (oargb carried
  // through dc_fast_t.pad0 — do NOT zero it here.)
  void pvr_submit_op(const dc_fast_t *tris, size_t n) {
@@ -1197,7 +1220,7 @@ index 7dd780f2..8d6fa871 100644
      pvr_emit_op_header();
      for (size_t i = 0; i < n; i++) {
          pvr_vertex_t *v = (pvr_vertex_t *) pvr_dr_target(sDrState);
-@@ -936,7 +924,6 @@ static inline __attribute__((always_inline)) void sq_put_vertex(pvr_vertex_t *v,
+@@ -943,7 +931,6 @@ static inline __attribute__((always_inline)) void sq_put_vertex(pvr_vertex_t *v,
  // One triangle from three separately stored vertices (the front-end's baked-vertex cache).
  __attribute__((section(".sub0.sm64_hot"))) void pvr_submit_op_tri(const dc_fast_t *a, const dc_fast_t *b,
                                                                     const dc_fast_t *c) {
@@ -1205,7 +1228,7 @@ index 7dd780f2..8d6fa871 100644
      pvr_emit_op_header();
      if (__builtin_expect(sOpFade >= FADE_VTX, 0)) {
          op_tri_faded(a, b, c);
-@@ -1008,7 +995,6 @@ static void gfx_pvr_draw_quad_2d(void *quad, UNUSED size_t buf_vbo_len, UNUSED s
+@@ -1015,7 +1002,6 @@ static void gfx_pvr_draw_quad_2d(void *quad, UNUSED size_t buf_vbo_len, UNUSED s
      const dc_fast_t *q = (const dc_fast_t *) quad;
  
      if (sListKind == PVR_KIND_OP) {
@@ -1213,7 +1236,7 @@ index 7dd780f2..8d6fa871 100644
          pvr_emit_op_header();
          for (int i = 0; i < 4; i++) {
              pvr_vertex_t *o = (pvr_vertex_t *) pvr_dr_target(sDrState);
-@@ -1115,7 +1101,7 @@ static void pvr_post_init(void) {
+@@ -1122,7 +1108,7 @@ static void pvr_post_init(void) {
      fade_hook_render_done();
  }
  
@@ -1222,7 +1245,7 @@ index 7dd780f2..8d6fa871 100644
  #define FSAA_WANT sFsaaWant
  
  // The player's choice (dc_video_options.h): off, on, or on except the scenes whose fill does not
-@@ -1265,7 +1251,7 @@ static void pvr_render_pt(UNUSED void *data) {
+@@ -1272,7 +1258,7 @@ static void pvr_render_pt(UNUSED void *data) {
  
  static void pvr_render_tr(UNUSED void *data) {
      pvr_dr_init(&sDrState);
@@ -1231,7 +1254,7 @@ index 7dd780f2..8d6fa871 100644
      dc_overlay_draw();   // last, over everything
  }
  
-@@ -1284,10 +1270,12 @@ void gfx_pvr_render_frame(void (*op_renderer)(void *data), void *data) {
+@@ -1291,10 +1277,12 @@ void gfx_pvr_render_frame(void (*op_renderer)(void *data), void *data) {
  
  static void gfx_pvr_end_frame(void) {
      fade_registers();
@@ -1246,7 +1269,7 @@ index 7dd780f2..8d6fa871 100644
          enj_render_list_add(PVR_LIST_TR_POLY, pvr_render_tr, NULL);
      }
  }
-@@ -1298,7 +1286,7 @@ int gfx_pvr_fsaa_x(void) {
+@@ -1305,7 +1293,7 @@ int gfx_pvr_fsaa_x(void) {
  }
  
  static void gfx_pvr_finish_render(void) {
@@ -1256,7 +1279,7 @@ index 7dd780f2..8d6fa871 100644
  
  struct GfxRenderingAPI gfx_pvr_api = {
 diff --git a/src/pc/gfx/gfx_retro_dc.c b/src/pc/gfx/gfx_retro_dc.c
-index 37507df3..40202dec 100644
+index 5fdc6550..73302d10 100644
 --- a/src/pc/gfx/gfx_retro_dc.c
 +++ b/src/pc/gfx/gfx_retro_dc.c
 @@ -175,7 +175,7 @@ static uint8_t color_combiner_pool_size;
