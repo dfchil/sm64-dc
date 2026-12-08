@@ -6,7 +6,7 @@
   # 2. A script that plays each sound once, as the game first played it, alone:
   tools/aica/sfx_test.py script game.log build/sfxtest/sfx_test.txt
   # 3. Play it: build/sfxtest/sfx_test script.txt host.wav; on the console with the script in
-  #    the stage's afx/ (tools/dc_prof_run.zsh, CAPTURE_AUDIO=1).
+  #    the stage's afx/ (tools/dc_hw_run.zsh --audio).
   # 4. Compare, sound by sound:
   tools/aica/sfx_test.py compare build/sfxtest/sfx_test.json host.wav console.wav
 

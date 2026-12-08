@@ -14,8 +14,8 @@
 //
 //   gmake TARGET_DC=1 DC_PROF=1 DC_60FPS=1 DC_FSAA=1 DC_AICAFLOW=1 DC_DEBUG_MENU=1 DC_TAS_MENU=1
 //         DC_SELFTEST=1 BUILD_DIR_BASE=build/st1 -j10
-//   AFX_STAGE=build/afx/stage16b tools/dc_prof_run.zsh build/st1/us_dc/sm64.us.f3dex2e
-// (variants 2 and 3 without DC_PROF: the release build's RAM). dc_prof_run.zsh runs the checks.
+//   AFX_STAGE=build/afx/stage16b tools/dc_hw_run.zsh build/st1/us_dc/sm64.us.f3dex2e
+// (variants 2 and 3 without DC_PROF: the release build's RAM). dc_hw_run.zsh runs the checks.
 //
 // Pitfalls met making it: in pc_main.c's unit kos.h's START_BUTTON is the Dreamcast's bit (0x0008,
 // the N64's C-up), so the pad gets the N64 values written out; "The End" is entered by

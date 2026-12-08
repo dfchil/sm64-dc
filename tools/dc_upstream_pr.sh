@@ -37,8 +37,8 @@ git rm -q -r --ignore-unmatch \
     pc_endjinn.mk web_endjinn.mk src/pc/pc_endjinn \
     src/pc/dc_prof.c src/pc/dc_prof.h src/game/dc_bench_paths.h \
     src/game/tas_trace.c src/game/tas_trace.h \
-    tools/tasref tools/dc_bench_paths.py tools/dc_hdmi_audio.swift tools/dc_icache_sets.py \
-    tools/dc_prof_report.py tools/dc_prof_run.zsh tools/dc_prof_samples.py \
+    tools/tasref tools/dc_bench_paths.py tools/dc_icache_sets.py \
+    tools/dc_prof_report.py tools/dc_hw_run.zsh tools/dc_prof_samples.py \
     tools/dc_pvr_hash_compare.py tools/dc_visual_compare.py tools/dc_visual_run.zsh \
     tools/aica/sm64_scene_packs.py tools/aica/sfx_test.py tools/aica/sfx_test \
     tools/dc_upstream_pr.sh tools/dc_upstream_pr.patch \

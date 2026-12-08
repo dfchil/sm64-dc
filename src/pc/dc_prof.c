@@ -42,7 +42,7 @@ typedef struct {
 } FrameRec;
 
 // A sampling build gives the per-frame CSV's RAM to the samples: the image must stay under the
-// 1 MB free-RAM guard (tools/dc_prof_run.zsh).
+// 1 MB free-RAM guard (dctool-run's --min-free-kb, through tools/dc_hw_run.zsh).
 #ifdef DC_PROF_SAMPLE
 #define MAX_FRAMES 8192
 #else

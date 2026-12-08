@@ -5,7 +5,7 @@
 #   gmake -f tools/aica/sfx_test/Makefile dc     build/sfxtest/sfx_test.elf  (source KOS's environ.sh first)
 #
 # AFX_STAGE: a stage from tools/aica/sm64_audio_assets.sh; the host build reads its afx/ in place,
-# the console's from /pc/afx (tools/dc_prof_run.zsh copies AFX_STAGE/afx into the run).
+# the console's from /pc/afx (tools/dc_hw_run.zsh copies AFX_STAGE/afx into the run).
 AFX_STAGE ?= build/afx/stage14
 AICAFLOW_DIR ?= third_party/aicaflow
 GEN ?= build/rumble/us_dc
