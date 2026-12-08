@@ -31,6 +31,9 @@
 #include <aicaflow/format.h>   /* the AFB header, which bank_stream reads */
 #include <aicaflow/codec.h>
 #include <aicaflow/song.h>
+#if DC_SPLASH
+#include <aicaflow/splash.h>
+#endif
 #ifdef TARGET_PC_ENDJINN
 /* The host builds: the AICA is AICAflow's software one, on the bus its host backend provides
  * (driver/host/shim/dc/g2bus.h maps the library's own accesses the same way). */
@@ -910,6 +913,28 @@ int sm64_afx_init(void) {
     printf("AICAFLOW: init %d (firmware %u bytes, assets from %s)\n", result, gAicaflowFirmwareSize,
            DC_AICAFLOW_ROOT);
     sReady = result == 0;
+#if DC_SPLASH
+    /* AICAflow's splash, before any asset or DSP program of the game's: it installs its own and
+     * frees them again, DSP off, before it returns. It leaves the PVR's fog table, fog colour and
+     * background changed (gfx_pvr_after_splash). The picture plays without sound too. */
+    {
+        afx_splash_options_t options = AFX_SPLASH_DEFAULTS;
+        options.sound = sReady;
+#ifdef DC_PROF
+        /* The hang watchdog (DC_HANG_SECONDS, 10) counts the splash's 7.7 s as frames that never
+         * came; it starts counting again from each side of it. */
+        extern void dc_prof_alive(void);
+        dc_prof_alive();
+#endif
+        const int splash = afx_splash_run(&options);
+#ifdef DC_PROF
+        dc_prof_alive();
+#endif
+        extern void gfx_pvr_after_splash(void);
+        gfx_pvr_after_splash();
+        printf("AICAFLOW: splash %d\n", splash);
+    }
+#endif
     for (int i = 0; i < SFX_CHANNELS; i++) sChannel[i].fade = 1.0f;
     /* The ring goes in before any asset, at the arena's start; sound_reset replaces the program
      * in the same place when a preset changes it. */

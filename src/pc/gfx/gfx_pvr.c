@@ -413,6 +413,17 @@ static void fade_registers(void) {
 }
 #endif
 
+#if DC_SPLASH
+// After AICAflow's splash (sm64_afx_init), whose scenes set the fog table, fog colours and background.
+void gfx_pvr_after_splash(void) {
+#if DC_FADES
+    sFogPending = 0;
+    sFogRegValid = 0;   // the fog registers are written again at the next frame's end
+#endif
+    pvr_set_bg_color(0.0f, 0.0f, 0.0f);
+}
+#endif
+
 // Compile one of the SIX base headers ONCE via the official pvr_poly_cxt+pvr_poly_compile, so
 // every PER-LIST field (list_type/alpha/txralpha/blend defaults) is correct for this list. The
 // textured bases seed from whatever texture is bound on first use; their texture-specific fields

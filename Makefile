@@ -873,6 +873,16 @@ endif
     # the scene packs' AICA RAM budget (tools/aica/sm64_scene_banks.py --reverb-kb).
     DC_AICAFLOW_REVERB ?= 1
     PLATFORM_CFLAGS += -DDC_AICAFLOW_REVERB=$(DC_AICAFLOW_REVERB)
+    # DC_SPLASH=1: AICAflow's splash screen (driver/splash) before the game's first frame. Off by
+    # default in builds that run by themselves: profile, self-test and recording builds.
+    ifeq ($(filter 1,$(DC_PROF) $(DC_AUDIO_RECORD))$(DC_SELFTEST),)
+      DC_SPLASH ?= 1
+    else
+      DC_SPLASH ?= 0
+    endif
+    ifeq ($(DC_SPLASH),1)
+      PLATFORM_CFLAGS += -DDC_SPLASH=1 -I$(AICAFLOW_DIR)/driver/splash/include
+    endif
   endif
 endif
 ifeq ($(TARGET_WEB),1)
@@ -1146,6 +1156,14 @@ AICA_TOOLS := $(filter-out tools/aica/compare_encoders.py tools/aica/adpcm_quali
 ifeq ($(DC_AICAFLOW),1)
 # The AICAflow host library, rebuilt when its sources change, and its ARM7 firmware as a C array.
 AICAFLOW_LIB := $(AICAFLOW_DIR)/driver/sh4/libaicaflow_host.a
+ifeq ($(DC_SPLASH),1)
+# The splash library goes before the host library it calls.
+AICAFLOW_SPLASH_LIB := $(AICAFLOW_DIR)/driver/splash/libaicaflow_splash.a
+SOUND_OBJ_FILES += $(AICAFLOW_SPLASH_LIB)
+$(AICAFLOW_SPLASH_LIB): $(wildcard $(AICAFLOW_DIR)/driver/splash/src/*.[ch] $(AICAFLOW_DIR)/driver/splash/generated/* \
+                          $(AICAFLOW_DIR)/driver/splash/include/aicaflow/*.h)
+	$(MAKE) -C $(AICAFLOW_DIR)/driver/splash
+endif
 SOUND_OBJ_FILES += $(BUILD_DIR)/aicaflow_firmware.o $(AICAFLOW_LIB)
 $(AICAFLOW_LIB): $(wildcard $(AICAFLOW_DIR)/driver/sh4/src/*.c $(AICAFLOW_DIR)/driver/sh4/include/aicaflow/*.h \
                    $(AICAFLOW_DIR)/driver/include/aicaflow/*.h $(AICAFLOW_DIR)/driver/format/src/*.c \
