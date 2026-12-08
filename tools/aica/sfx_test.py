@@ -183,9 +183,11 @@ def envelope_db(x, hop=441):
     return 20 * np.log10(np.maximum(e / 32768.0, 10 ** -4.5))
 
 
-def best_lag(a, b, lo, hi):
-    """The lag in [lo, hi] at which b[lag:] best matches a (least squared difference), and the
-    normalised correlation there."""
+def best_lag(a, b, lo, hi, guess=None, near=44100 * 25 // 1000):
+    """The lag in [lo, hi] at which b[lag:] matches a, near guess, and the normalised correlation
+    there. near: how far apart two peaks of one sound may be (25 ms, in a's steps). Without a guess
+    (an envelope, which has no cycles): the earliest lag that matches about as well as the best,
+    which is the sound's start: a later part of a decaying sound has the same shape."""
     import numpy as np
     from scipy.signal import fftconvolve
     if hi < lo:
@@ -197,11 +199,39 @@ def best_lag(a, b, lo, hi):
         seg = np.concatenate([seg, np.zeros(len(a) + (hi - lo) - len(seg))])
     c = fftconvolve(seg, a[::-1], mode='valid')
     energy = np.convolve(seg ** 2, np.ones(len(a)), mode='valid')
-    norm = np.sqrt(np.dot(a, a) * np.maximum(energy, 1e-9))
-    # The least squared difference picks the place: a normalised correlation is as happy with the
-    # sound's own (quieter) echo, a plain product with a louder neighbour.
-    k = int(np.argmax(2 * c - energy))
-    return lo + k, float(c[k] / norm[k])
+    corr = c / np.sqrt(np.dot(a, a) * np.maximum(energy, 1e-9))
+    # Not the least squared difference: when b is louder, that prefers a later, decayed part of the
+    # sound whose level matches a's (a decaying tone 2 dB louder: 77 ms late). Not the earliest
+    # near-best correlation either: a steady tone's earlier cycles match almost as well. The peaks
+    # that come within 0.005 of the best are candidates; start at the one nearest the guess, then
+    # climb along neighbouring peaks while the correlation rises: a steady tone's cycles rise towards
+    # the true lag, while another play of the sound sits behind a dip. (As AICAflow's
+    # tools/soundtest/soundtest.py.) The host renders the DSP too, so its echo is in both.
+    if guess is None:
+        k = int(np.argmax(corr >= corr.max() - 0.005))
+        return lo + k, float(corr[k])
+    peak = np.r_[False, (corr[1:-1] >= corr[:-2]) & (corr[1:-1] >= corr[2:]), False]
+    cand = np.flatnonzero(peak & (corr >= corr.max() - 0.005))
+    if len(cand) == 0:
+        k = int(np.argmax(corr))
+        return lo + k, float(corr[k])
+    i = int(np.argmin(np.abs(cand - (guess - lo))))
+    while True:
+        best = i
+        for j in (i - 1, i + 1):
+            if 0 <= j < len(cand) and abs(int(cand[j]) - int(cand[i])) < near and corr[cand[j]] > corr[cand[best]]:
+                best = j
+        if best == i:
+            break
+        i = best
+    # A decaying sound's later cycles match within noise of the true one (they only lose its quiet
+    # end), its earlier ones do not (they lose its loud start): back to the earliest cycle that
+    # matches within 0.0002. A steady tone's earlier cycle loses more than that up to 8 s long.
+    top = corr[cand[i]]
+    while i > 0 and int(cand[i]) - int(cand[i - 1]) < near and corr[cand[i - 1]] >= top - 0.0002:
+        i -= 1
+    k = int(cand[i])
+    return lo + k, float(corr[k])
 
 
 def band_db(x):
@@ -266,7 +296,9 @@ def compare(args):
             eb = eb[: len(eb) // hop * hop].reshape(-1, hop).mean(axis=1)
             lag, _ = best_lag(ea, eb, 0, len(eb) - len(ea))
             coarse = eb_lo + lag * hop
-            fine, corr = best_lag(ref, bm, coarse - 2 * hop, coarse + 2 * hop)
+            # Fine: on the samples, within 25 ms of the envelope's place (a steady tone's envelope
+            # matches a few steps early about as well).
+            fine, corr = best_lag(ref, bm, coarse - 1102, coarse + 1102, coarse)
             found.append((fine, corr))
             offset = fine - int(s0 * scale)
         return found
